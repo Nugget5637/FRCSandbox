@@ -48,6 +48,27 @@ export {
 } from './robot';
 export { SeededRandom } from './rng';
 export {
+  CatalogError,
+  PartDefinitionSchema,
+  PartRoleSchema,
+  STARTER_CATALOG,
+  loadCatalog,
+  starterCatalog,
+  type PartDefinition,
+  type PartRole,
+  type PartShape,
+} from './catalog';
+export {
+  BlueprintError,
+  CELL_SIZE,
+  RobotBlueprintSchema,
+  compileBlueprint,
+  loadBlueprint,
+  type Placement,
+  type RobotBlueprint,
+  type RobotGroup,
+} from './blueprint';
+export {
   DEMO_ROBOT,
   DEMO_ROBOT_SPEC,
   createDemoController,

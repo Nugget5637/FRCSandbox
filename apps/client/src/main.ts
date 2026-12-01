@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import {
+  compileBlueprint,
   createSimulation,
+  loadBlueprint,
   loadGamePack,
   SIM_STEP_SECONDS,
   type RobotEntry,
+  type RobotSpec,
   type Simulation,
 } from '@frcsandbox/sim';
 import rebuiltData from '../../../game-packs/rebuilt-2026/pack.json';
 import reefscapeData from '../../../game-packs/reefscape-2025/pack.json';
+import { SAMPLE_BLUEPRINT } from './sample-robot';
 import { DriverCameras } from './render/cameras';
 import { FieldRenderer } from './render/field-renderer';
 import { Hud } from './hud';
@@ -35,24 +39,23 @@ const view: HTMLCanvasElement = glCanvas;
 const reefscape = new URLSearchParams(location.search).get('pack') === 'reefscape';
 const pack = loadGamePack(reefscape ? reefscapeData : rebuiltData);
 
+// Milestone 4 stage 1: the robot is compiled from a blueprint (parts + roles)
+// rather than a hand-written spec. SAMPLE_BLUEPRINT stands in until the 3D
+// builder UI (later stages) lets players make their own. The frame is clamped
+// to a legal size so the sample fits both packs.
+const compiled = compileBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
+const spec: RobotSpec = {
+  ...compiled.spec,
+  frame: { length: 0.6858, width: 0.6858, height: 0.5 },
+  mass: Math.min(compiled.spec.mass, 52),
+  intake: { ...compiled.spec.intake, width: 0.6, capacity: 40 },
+  release: { height: 0.5, speed: 6.4, pitch: (70 * Math.PI) / 180 },
+};
+
 const robot: RobotEntry = {
   id: 'blue-1',
   alliance: 'blue',
-  spec: {
-    frame: { length: 0.6858, width: 0.6858, height: 0.5 },
-    mass: 50,
-    maxSpeed: 4.5,
-    // Swerve drives reach and leave full speed quickly. ~22 m/s^2 is roughly 0
-    // to 4.5 m/s in a fifth of a second.
-    maxAcceleration: 22,
-    // Turning is slower: 2*pi rad/s is a full 360 degrees in about one second.
-    maxTurnRate: 2 * Math.PI,
-    // Turning eases in and out like translation, reaching full turn rate in
-    // about a third of a second rather than snapping.
-    maxAngularAcceleration: 6 * Math.PI,
-    intake: { reach: 0.25, width: 0.6, capacity: 40 },
-    release: { height: 0.5, speed: 6.4, pitch: (70 * Math.PI) / 180 },
-  },
+  spec,
   // REEFSCAPE robots start between the ROBOT STARTING LINE and the BARGE, facing the reef.
   start: reefscape ? { x: 7.9, y: 6.0, yaw: Math.PI } : { x: 2.0, y: 4.0345, yaw: 0 },
   preload: pack.preload?.maxPerRobot ?? 0,

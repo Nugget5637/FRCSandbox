@@ -1,0 +1,204 @@
+import { z } from 'zod';
+
+/**
+ * Parts catalog (Milestone 4, stage 1).
+ *
+ * Parts are DATA, not code, so the catalog is open-ended: add a part by adding
+ * an entry, with no engine change. A robot blueprint references parts by id.
+ *
+ * This stage defines the catalog format, the starter entries, and the module
+ * roles. The 3D builder UI and richer per-part behavior come in later stages.
+ * All values are SI units (m, kg); angles are radians.
+ */
+
+const positive = z.number().positive();
+const nonNegative = z.number().nonnegative();
+const size3 = z.tuple([positive, positive, positive]);
+
+/**
+ * What a tagged group of parts does on the field. Structure parts have no role;
+ * functional modules declare one. These map to engine interactions.
+ */
+export const PartRoleSchema = z.enum([
+  'structure', // plates, tubes, gussets: shape and mass only
+  'drivetrain', // produces motion
+  'intake', // acquires pieces from the field
+  'transport', // moves pieces through the robot (indexer, conveyor, hopper)
+  'shooter', // launches pieces
+  'placer', // sets pieces at a position/angle (end effector, gripper)
+  'climber', // engages a climbable field element
+]);
+export type PartRole = z.output<typeof PartRoleSchema>;
+
+/** Visual/collision shape of a part. Mirrors the pack piece/obstacle shapes. */
+const PartShapeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('box'), size: size3 }),
+  z.object({ kind: z.literal('cylinder'), radius: positive, length: positive }),
+  // A flat or single-bend plate: a panel of `size`, optionally bent about its
+  // long axis by `bendAngle` (rad) at `bendRadius` (m). Covers curved Lexan.
+  z.object({
+    kind: z.literal('plate'),
+    size: size3,
+    bendAngle: z.number().default(0),
+    bendRadius: nonNegative.default(0),
+  }),
+]);
+export type PartShape = z.output<typeof PartShapeSchema>;
+
+export const PartDefinitionSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'ids use lowercase letters, digits, and dashes'),
+  name: z.string().min(1),
+  role: PartRoleSchema,
+  shape: PartShapeSchema,
+  mass: positive,
+  /** Average current the part draws when active, in amps. Drives power budget. */
+  currentDraw: nonNegative.default(0),
+  /**
+   * Role-specific tuning, validated loosely here and interpreted by the module
+   * that implements the role in a later stage. Kept open so new part kinds do
+   * not require a schema change.
+   */
+  props: z.record(z.string(), z.number()).default({}),
+  /** True if the part is hollow and can hold other modules inside (hopper). */
+  hollow: z.boolean().default(false),
+});
+export type PartDefinition = z.output<typeof PartDefinitionSchema>;
+
+export class CatalogError extends Error {
+  override readonly name = 'CatalogError';
+}
+
+/** Validates a list of part definitions and indexes them by id. */
+export function loadCatalog(parts: unknown): Map<string, PartDefinition> {
+  const result = z.array(PartDefinitionSchema).safeParse(parts);
+  if (!result.success) {
+    throw new CatalogError(`Invalid parts catalog:\n${z.prettifyError(result.error)}`);
+  }
+  const byId = new Map<string, PartDefinition>();
+  for (const part of result.data) {
+    if (byId.has(part.id)) throw new CatalogError(`duplicate part id "${part.id}"`);
+    byId.set(part.id, part);
+  }
+  return byId;
+}
+
+/**
+ * Starter catalog covering common archetypes across recent seasons. Deliberately
+ * small and representative, not exhaustive; the format is open so more parts are
+ * added over time. Dimensions are approximate and tunable.
+ */
+export const STARTER_CATALOG: PartDefinition[] = [
+  // --- Structure ---
+  {
+    id: 'frame-rail-2x1',
+    name: '2x1 tube (1 m)',
+    role: 'structure',
+    shape: { kind: 'box', size: [1, 0.0508, 0.0254] },
+    mass: 0.6,
+    currentDraw: 0,
+    props: {},
+    hollow: false,
+  },
+  {
+    id: 'plate-flat',
+    name: 'Flat plate',
+    role: 'structure',
+    shape: { kind: 'plate', size: [0.3, 0.3, 0.005], bendAngle: 0, bendRadius: 0 },
+    mass: 0.4,
+    currentDraw: 0,
+    props: {},
+    hollow: false,
+  },
+  {
+    id: 'plate-bent',
+    name: 'Bent Lexan guide',
+    role: 'structure',
+    shape: { kind: 'plate', size: [0.3, 0.3, 0.004], bendAngle: Math.PI / 2, bendRadius: 0.1 },
+    mass: 0.3,
+    currentDraw: 0,
+    props: {},
+    hollow: false,
+  },
+  // --- COTS drivetrain ---
+  {
+    id: 'swerve-module',
+    name: 'Swerve module',
+    role: 'drivetrain',
+    shape: { kind: 'box', size: [0.1, 0.1, 0.15] },
+    mass: 1.2,
+    currentDraw: 40,
+    // drive gear ratio and wheel radius; interpreted by the drivetrain stage
+    props: { gearRatio: 6.75, wheelRadius: 0.05, maxModuleSpeed: 4.5 },
+    hollow: false,
+  },
+  // --- Functional modules ---
+  {
+    id: 'roller-intake',
+    name: 'Roller intake',
+    role: 'intake',
+    shape: { kind: 'cylinder', radius: 0.03, length: 0.5 },
+    mass: 1.0,
+    currentDraw: 30,
+    // reach and width of the capture zone; capacity contribution
+    props: { reach: 0.25, width: 0.5 },
+    hollow: false,
+  },
+  {
+    id: 'hopper',
+    name: 'Hollow hopper',
+    role: 'transport',
+    shape: { kind: 'box', size: [0.5, 0.5, 0.4] },
+    mass: 1.5,
+    currentDraw: 0,
+    // capacity in pieces; feed modifiers interpreted by the transport stage
+    props: { capacity: 20, feedRate: 3, agitation: 0, shapedFloor: 0 },
+    hollow: true,
+  },
+  {
+    id: 'indexer',
+    name: 'Indexer',
+    role: 'transport',
+    shape: { kind: 'box', size: [0.3, 0.1, 0.1] },
+    mass: 0.8,
+    currentDraw: 20,
+    props: { capacity: 3, feedRate: 5, agitation: 1, shapedFloor: 1 },
+    hollow: false,
+  },
+  {
+    id: 'flywheel-shooter',
+    name: 'Flywheel shooter',
+    role: 'shooter',
+    shape: { kind: 'box', size: [0.3, 0.4, 0.2] },
+    mass: 2.0,
+    currentDraw: 60,
+    // launch speed and pitch; the client may tune these per robot
+    props: { launchSpeed: 6.4, launchPitch: Math.PI / 3, height: 0.5 },
+    hollow: false,
+  },
+  {
+    id: 'arm-gripper',
+    name: 'Arm with gripper',
+    role: 'placer',
+    shape: { kind: 'box', size: [0.1, 0.1, 0.6] },
+    mass: 2.5,
+    currentDraw: 40,
+    // reach height and placement angle
+    props: { reachHeight: 1.2, placeAngle: 0 },
+    hollow: false,
+  },
+  {
+    id: 'climber-hook',
+    name: 'Climber hook',
+    role: 'climber',
+    shape: { kind: 'box', size: [0.1, 0.1, 0.5] },
+    mass: 2.0,
+    currentDraw: 50,
+    // how high the hook can reach to grab a rung/cage
+    props: { reachHeight: 1.6 },
+    hollow: false,
+  },
+];
+
+export function starterCatalog(): Map<string, PartDefinition> {
+  return loadCatalog(STARTER_CATALOG);
+}

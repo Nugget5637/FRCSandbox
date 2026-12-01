@@ -1,76 +1,71 @@
 # Milestone 4 scope: 3D bot creator
 
-The Trailmakers-style builder, plus the robot model it produces and real swerve. This is the mode players spend the most time in, and the most design- and feedback-heavy milestone. Expect a credit cap and several rounds of "the feel is wrong" when it starts.
+A free-placement (Trailmakers-style) 3D builder where players assemble a robot from a data catalog of parts, tag functional groups by role, and drive the result. One creator must serve any game mode. This is the largest, most feel-dependent milestone; build it in reviewable stages, not one push.
 
-## Design principle
+## Decisions (from owner discussion, 2026-11)
 
-The creator is built around **mechanism categories composed into a game-piece pipeline**, not around hardcoded robot types. One creator must serve shooters and pick-and-place games alike. Validated against four reference games:
+### Level 1 building, not Level 2
 
-- Recycle Rush 2015: pure pick-and-place (stack totes/bins, cap with a noodle). No aiming goal.
-- Crescendo 2024: shooter (speaker) and place (amp) and climb.
-- Rebuilt 2026: shooter (hub) and climb.
-- Reefscape 2025: place at precise height and angle (coral on angled branches, algae in processor).
+- **Level 1 (build this):** parts define the robot's structure, look, weight, and footprint. Function comes from tagging a group of parts with a role. Unique frames are just unique arrangements of parts.
+- **Level 2 (do NOT build):** simulating a mechanism the player built from raw plates and shafts as a real working linkage (a four-bar that lifts because of how it's pinned). This is a CAD/mechanism simulator: unstable, slow, out of scope. Function always comes from a tagged role, never deduced from geometry.
 
-A robot is a chain: intake -> transport/storage -> position (arm/elevator/wrist) -> deliver (shoot or place) -> optional climber. Same blocks, different arrangement.
+### Role tagging, not auto-detection
 
-## Mechanism categories
+- Fully automatic detection of what a group of parts "is" (hopper vs climber vs end effector from geometry alone) is NOT feasible reliably and must not be attempted.
+- The player places parts, groups them, and **tags the group's role** (intake, hopper, indexer, shooter, placer/end-effector, climber). The game simulates that role. One-click tag, not a form.
+- Optional later polish: the game _suggests_ a role from a few simple geometric rules and the player confirms. A hint, never a decision. Build only after manual tagging works.
 
-| Category               | Covers                             | Delivery type                  |
-| ---------------------- | ---------------------------------- | ------------------------------ |
-| Drivetrain             | tank, mecanum, swerve              | -                              |
-| Intake                 | ground, over-bumper, floor grabber | -                              |
-| Transport / storage    | conveyor, indexer, hopper          | -                              |
-| Elevator / arm / wrist | reach a height and angle           | positions a gripper or shooter |
-| Gripper / claw         | hold and place precisely           | place                          |
-| Shooter                | launch at speed and angle          | shoot                          |
-| Climber / hook         | endgame                            | -                              |
+### Free 3D placement (Option B)
 
-## Indexing time: derived, not fixed, and not physics
+- Place parts on a 3D grid, snap, rotate (24 right-angle orientations), mirror. Ghost preview that turns red when invalid.
+- Place **pre-made detailed parts**, not individual panels assembled into parts. Hollow parts (hoppers) have interior space to hold other modules.
 
-How long a piece takes to travel intake -> ready is a **state machine with per-component timers**, NOT soft-body physics of a piece moving through the robot (too slow, unstable, unpredictable). Real physics only resumes once a piece is shot or placed.
+## Parts: an extensible data catalog, not hardcoded
 
-But a fixed timer per component is too blunt: it makes every hopper identical and rewards no optimization. So each transport component **computes** its timing from its own properties, with modifiers for design choices. Example, a hopper feeding a shooter:
+Parts are data, so the list is open-ended. Anyone (owner, community, another account) adds a part by adding a catalog entry, no engine change. Ships with a starter set covering common archetypes across recent seasons (Charged Up through Rebuilt); research those from text sources (build blogs, Chief Delphi, design handbooks) to make the starter set representative. There is no database of robot mechanisms and video (e.g. Behind the Bumpers) can't be auto-ingested; new real designs are added by a human classifying them into catalog entries.
 
-- Base feed rate from hopper size, floor shape, and feed-opening size.
-- Agitation modifier: an active feeder (fold-in intake roller, kicker, floor belt) feeds faster and jams less than a passive hopper.
-- Floor modifier: a solid shaped floor funnels pieces to the exit; a flat or net floor is slower and more variable.
-- Capacity pressure: a fuller hopper feeds faster but is heavier.
-- Jam probability: rises with feed rate, falls with agitation; a jam costs time.
+Part kinds:
 
-Reference case, Team 2910 "Reblitz" (Rebuilt 2026): a solid-floor hopper plus a fold-in intake roller that pushes fuel toward the shooter. In the model this is `agitation: active` + `floor: shaped-solid`, which yields a shorter, steadier time-to-next-shot than a passive net hopper. The player earns this by choosing those options.
+- **Structure:** plates (custom polygon outline), tubes, gussets. Plus a **bent/curved plate** with adjustable bend angle and radius, for curved Lexan guides and funnels. No freeform/compound-curve sculpting.
+- **COTS:** AndyMark wheels, SDS swerve modules, gearboxes, etc. (as data entries with real-ish specs).
+- **Functional modules:** intake, transport/indexer, hopper, shooter, arm/elevator/wrist, gripper, climber.
 
-Limits, state them plainly to users:
+## Controllable manipulators (Trailmakers-style)
 
-- The model captures the EFFECT of a design choice (a property that sets a modifier), not a physically simulated mechanism. "Fold-in roller" is an option a player selects, not geometry the creator deduces.
-- The creator does NOT read CAD/Onshape files or infer a design from geometry. That is CAD understanding, out of scope.
-- The modifier magnitudes are tuning values set here and adjusted in playtesting, not measured truth.
+- A roller/wheel manipulator can be **bound to an input** (key/button) with a spin direction, and when active it grips/feeds pieces in that direction.
+- Modeled as a controllable capture/feed zone attached to the rollers, NOT raw wheel-surface-on-ball friction (unstable, slow). This gives the Trailmakers control feel reliably.
+- Drivetrain wheels drive through the swerve/drivetrain model, separate from manipulator rollers.
 
-## Placement vs shooting
+## Scoring-element basis
 
-- Shooting is easier: launch the piece at a speed and angle, physics flies it. Build this first (proves Rebuilt, Crescendo speaker).
-- Placing is harder: the piece stays attached to the gripper and ends at the position/orientation the arm put it (proves Reefscape, Recycle Rush). Build this second.
+A tagged module declares how it interacts with the field via interaction types the engine understands: `shoot`, `place` (coral alignment), `climb` (engage a cage/rung and hold the robot), `intake`/`feed`. The pack marks what is climbable or scoreable; the robot side plus a matching scoring hook make "align with coral" and "climbing" work. New interactions are added as needed, same pattern as REEFSCAPE's format growth.
 
-## Scoring is the pack's job, not the creator's
+## Stats panel (from owner's reference image)
 
-The creator builds the robot; whether a placed/shot piece scores is up to the pack. Reefscape angled-branch scoring and goal capacity already exist. Some games need scoring rules the format lacks (for example Recycle Rush stack height). Add those to the format per game, as with REEFSCAPE. The creator's mechanisms are universal; some packs need new scoring rules.
+Derived from the tagged modules and structure, shown as bars: SPEED, ACCELERATION, PUSH, FIRE RATE, INTAKE RATE, CAPACITY, SHOOT ON MOVE. Plus module chips (e.g. B-, V2, TURRET, OUTTAKE) and the current category. Bars are red/yellow/green by how good the value is.
 
 ## Real swerve
 
-Replaces the current velocity-driven box. Per-corner swerve modules read from the built robot's layout (wheelbase, module positions, gear ratio, motor). Also brings contact-based movement (raycast wheels: a module only drives when its ray hits a surface) and force-based pushing, both deferred here from earlier. This is why swerve waited for the creator: it needs the robot design the creator defines.
+Replaces the velocity-driven box. Per-corner swerve modules read the built robot's layout (module positions, gear ratio, motor). Brings contact-based movement (raycast wheels drive only when grounded) and force-based pushing. Waited for the creator because it needs the robot layout the creator defines.
 
-## Build order
+## Build order (reviewable stages)
 
-1. Robot blueprint data model and the compile step (blueprint -> rigid bodies + joints), replacing the fixed RobotSpec.
-2. 3D grid builder: placement, 24 orientations, snapping, ghost preview, mirror mode.
-3. Drivetrain + real swerve, with contact-based movement.
-4. Intake + transport with derived indexing timers.
-5. Shooter delivery (Rebuilt, Crescendo speaker).
-6. Arm / elevator / wrist / gripper placement (Reefscape, Recycle Rush).
-7. Climber.
-8. Live overlays (weight, center of mass, tipping, frame perimeter, extension), save/load, share.
+1. Robot blueprint data model + parts-catalog format; compile blueprint -> rigid bodies + joints, replacing the fixed RobotSpec. Keep every existing test and both packs working.
+2. Starter parts catalog (structure, a few COTS, the functional modules) as data.
+3. 3D grid builder: placement, orientations, snapping, ghost preview, mirror, grouping, role tagging.
+4. Drivetrain + real swerve with contact-based movement.
+5. Intake/transport with derived indexing timers (see below) and controllable rollers.
+6. Shooter delivery (Rebuilt, Crescendo speaker).
+7. Arm/elevator/wrist/gripper placement (Reefscape, Recycle Rush).
+8. Climber.
+9. Stats panel, live overlays (weight, center of mass, tipping, perimeter, extension), save/load/share.
 
-## Depends on / coordination
+## Indexing time: derived per component, not fixed, not physics
 
-- Needs Milestones 1 and 3 (done).
-- Heavily rewrites `apps/client/` and the robot model in `packages/sim/`. Whoever builds this must be the only one touching the client and robot/engine code until it merges. Safe to run in parallel: the manual-assist tool (M8), CAD conversion (part of M7), and a part-data library.
-- Unlike Milestone 5, this is not a clean fire-and-review delegation: it is feel-heavy and wants live iteration. If delegated to another account, review its patch carefully because it rewrites the robot core everything depends on.
+Time for a piece to travel intake -> ready is a state machine with per-component timers **derived from each component's properties and design modifiers** (agitation, floor shape, capacity pressure, jam chance), not a fixed constant and not soft-body physics. Example: a solid-floor hopper with an active fold-in feeder (like Team 2910's Reblitz) feeds faster and steadier than a passive net hopper. The model captures the effect of a design choice the player selects, not geometry it deduces.
+
+## Coordination
+
+- Heavily rewrites `apps/client/` and the robot model in `packages/sim/`. Whoever builds this owns the client and robot/engine code until it merges. Safe in parallel: CAD pipeline (M7, `tools/cad/`), manual assist (M8, `tools/manual-assist/`), part-data authoring.
+- Milestone 6 (app shell) depends on this and must come after.
+- Not a clean fire-and-review delegation: feel-heavy, wants live iteration.
