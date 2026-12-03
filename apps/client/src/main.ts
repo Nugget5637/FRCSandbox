@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   compileBlueprint,
+  computeStats,
   createSimulation,
   loadBlueprint,
   loadGamePack,
@@ -12,6 +13,8 @@ import {
 import rebuiltData from '../../../game-packs/rebuilt-2026/pack.json';
 import reefscapeData from '../../../game-packs/reefscape-2025/pack.json';
 import { SAMPLE_BLUEPRINT } from './sample-robot';
+import { BuilderScene } from './builder/builder-scene';
+import { BuilderUI } from './builder/builder-ui';
 import { DriverCameras } from './render/cameras';
 import { FieldRenderer } from './render/field-renderer';
 import { Hud } from './hud';
@@ -29,10 +32,11 @@ import { setupTouchControls } from './touch';
 
 const app = document.querySelector<HTMLElement>('#app');
 const glCanvas = document.querySelector<HTMLCanvasElement>('#viewport');
-const hudCanvas = document.querySelector<HTMLCanvasElement>('#hud');
+const hudCanvasEl = document.querySelector<HTMLCanvasElement>('#hud');
 const statusEl = document.querySelector<HTMLParagraphElement>('#status');
-if (!app || !glCanvas || !hudCanvas || !statusEl) throw new Error('missing page elements');
+if (!app || !glCanvas || !hudCanvasEl || !statusEl) throw new Error('missing page elements');
 const view: HTMLCanvasElement = glCanvas;
+const hudCanvas: HTMLCanvasElement = hudCanvasEl;
 
 // `?pack=reefscape` shows the 2025 field; REBUILT is the default until the
 // game picker arrives in Milestone 6.
@@ -73,10 +77,75 @@ const cameras = new DriverCameras(glCanvas.clientWidth / glCanvas.clientHeight);
 const hud = new Hud(
   hudCanvas,
   pack,
-  'WASD drive · Q/E turn · J intake · K shoot · H human player feed · Space pause · R restart',
+  'B build/drive · WASD drive · Q/E turn · J intake · K shoot · H feed · Space pause · R restart',
 );
 const input = new InputManager();
 setupTouchControls(app, input);
+
+// --- Bot creator (Milestone 4 builder stage) ---
+const builder = new BuilderScene(view.clientWidth / view.clientHeight);
+const builderUI = new BuilderUI(app, {
+  onSelectPart: (id) => builder.selectPart(id),
+  onUndo: () => {
+    builder.undo();
+    builderUI.update(computeStats(builder.toBlueprintSafe()));
+  },
+  onClear: () => {
+    builder.clear();
+    builderUI.update(computeStats(builder.toBlueprintSafe()));
+  },
+  onExit: () => exitBuilder(),
+});
+builderUI.hide();
+
+let mode: 'drive' | 'build' = 'drive';
+
+// Pointer handling for the builder: left-drag orbits, click places, wheel zooms.
+const ndc = new THREE.Vector2();
+let dragging = false;
+let dragMoved = false;
+let lastPointer = { x: 0, y: 0 };
+
+function toNdc(e: PointerEvent): void {
+  const rect = view.getBoundingClientRect();
+  ndc.set(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1,
+  );
+}
+
+view.addEventListener('pointerdown', (e) => {
+  if (mode !== 'build') return;
+  dragging = true;
+  dragMoved = false;
+  lastPointer = { x: e.clientX, y: e.clientY };
+});
+view.addEventListener('pointermove', (e) => {
+  if (mode !== 'build') return;
+  toNdc(e);
+  if (dragging) {
+    const dx = e.clientX - lastPointer.x;
+    const dy = e.clientY - lastPointer.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+    builder.orbitBy(-dx * 0.01, -dy * 0.01);
+    lastPointer = { x: e.clientX, y: e.clientY };
+  } else {
+    builder.hover(ndc);
+  }
+});
+view.addEventListener('pointerup', (e) => {
+  if (mode !== 'build') return;
+  if (!dragMoved) {
+    toNdc(e);
+    if (builder.placeAt(ndc)) builderUI.update(computeStats(builder.toBlueprintSafe()));
+  }
+  dragging = false;
+});
+view.addEventListener('wheel', (e) => {
+  if (mode !== 'build') return;
+  e.preventDefault();
+  builder.zoomBy(e.deltaY > 0 ? 1.1 : 0.9);
+});
 
 let sim: Simulation;
 let paused = false;
@@ -96,9 +165,35 @@ function resize(): void {
   cameras.setAspect(w / h);
 }
 
+function resizeBuilder(): void {
+  builder.setAspect(view.clientWidth / view.clientHeight);
+}
+
+function enterBuilder(): void {
+  mode = 'build';
+  builderUI.show();
+  hudCanvas.style.display = 'none';
+  builderUI.update(computeStats(builder.toBlueprintSafe()));
+  resizeBuilder();
+}
+
+function exitBuilder(): void {
+  mode = 'drive';
+  builderUI.hide();
+  hudCanvas.style.display = '';
+}
+
 function frame(now: number): void {
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
+
+  if (input.pressed('KeyB')) mode === 'build' ? exitBuilder() : enterBuilder();
+
+  if (mode === 'build') {
+    runBuilder(dt);
+    requestAnimationFrame(frame);
+    return;
+  }
 
   if (input.pressed('Tab')) cameras.cycle();
   if (input.pressed('KeyP') || input.pressed('Space')) paused = !paused;
@@ -127,7 +222,15 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
-window.addEventListener('resize', resize);
+function runBuilder(dt: number): void {
+  void dt;
+  renderer.render(builder.scene, builder.camera);
+}
+
+window.addEventListener('resize', () => {
+  resize();
+  resizeBuilder();
+});
 
 statusEl.style.display = 'none';
 void restart().then(() => {

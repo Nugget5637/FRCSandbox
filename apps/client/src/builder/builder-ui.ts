@@ -1,0 +1,154 @@
+import { STARTER_CATALOG, STAT_MAX, type RobotStats } from '@frcsandbox/sim';
+
+/**
+ * The DOM overlay for the bot creator: a parts palette grouped by role, the
+ * REBUILD-style stat bars, and action buttons. The 3D view and placement live
+ * in builder-scene.ts; this file only builds and updates the HTML.
+ */
+
+const STAT_ROWS: { key: keyof Omit<RobotStats, 'roles'>; label: string; unit: string }[] = [
+  { key: 'speed', label: 'SPEED', unit: 'ft/s' },
+  { key: 'acceleration', label: 'ACCELERATION', unit: 'ft/s2' },
+  { key: 'push', label: 'PUSH', unit: 'lb' },
+  { key: 'fireRate', label: 'FIRE RATE', unit: 'bps' },
+  { key: 'intakeRate', label: 'INTAKE RATE', unit: 'bps' },
+  { key: 'capacity', label: 'CAPACITY', unit: '' },
+  { key: 'shootOnMove', label: 'SHOOT ON MOVE', unit: '%' },
+];
+
+const M_TO_FT = 3.281;
+const N_TO_LB = 0.2248;
+
+/** Converts an internal stat value to the unit shown on its bar. */
+function displayValue(key: keyof Omit<RobotStats, 'roles'>, value: number): string {
+  switch (key) {
+    case 'speed':
+    case 'acceleration':
+      return `${(value * M_TO_FT).toFixed(1)} ft/s${key === 'acceleration' ? '2' : ''}`;
+    case 'push':
+      return `${Math.round(value * N_TO_LB)} lb`;
+    case 'fireRate':
+    case 'intakeRate':
+      return `${value.toFixed(0)} bps`;
+    case 'capacity':
+      return `${value.toFixed(0)}`;
+    case 'shootOnMove':
+      return `${Math.round(value * 100)}%`;
+    default:
+      return `${value}`;
+  }
+}
+
+export interface BuilderCallbacks {
+  onSelectPart(partId: string): void;
+  onUndo(): void;
+  onClear(): void;
+  onExit(): void;
+}
+
+export class BuilderUI {
+  readonly root: HTMLElement;
+  private readonly bars = new Map<string, { fill: HTMLElement; value: HTMLElement }>();
+  private readonly chips: HTMLElement;
+  private selectedButton: HTMLButtonElement | null = null;
+
+  constructor(parent: HTMLElement, cb: BuilderCallbacks) {
+    this.root = document.createElement('div');
+    this.root.className = 'builder-ui';
+
+    // Parts palette, grouped by role.
+    const palette = document.createElement('div');
+    palette.className = 'builder-palette';
+    const byRole = new Map<string, typeof STARTER_CATALOG>();
+    for (const part of STARTER_CATALOG) {
+      (byRole.get(part.role) ?? byRole.set(part.role, []).get(part.role)!).push(part);
+    }
+    for (const [role, parts] of byRole) {
+      const heading = document.createElement('div');
+      heading.className = 'builder-role';
+      heading.textContent = role.toUpperCase();
+      palette.appendChild(heading);
+      for (const part of parts) {
+        const btn = document.createElement('button');
+        btn.className = 'builder-part';
+        btn.textContent = part.name;
+        btn.addEventListener('click', () => {
+          this.selectedButton?.classList.remove('selected');
+          btn.classList.add('selected');
+          this.selectedButton = btn;
+          cb.onSelectPart(part.id);
+        });
+        palette.appendChild(btn);
+      }
+    }
+
+    // Stat panel, REBUILD style.
+    const stats = document.createElement('div');
+    stats.className = 'builder-stats';
+    this.chips = document.createElement('div');
+    this.chips.className = 'builder-chips';
+    stats.appendChild(this.chips);
+    for (const row of STAT_ROWS) {
+      const wrap = document.createElement('div');
+      wrap.className = 'stat-row';
+      const top = document.createElement('div');
+      top.className = 'stat-top';
+      const label = document.createElement('span');
+      label.textContent = row.label;
+      const value = document.createElement('span');
+      value.className = 'stat-value';
+      top.append(label, value);
+      const track = document.createElement('div');
+      track.className = 'stat-track';
+      const fill = document.createElement('div');
+      fill.className = 'stat-fill';
+      track.appendChild(fill);
+      wrap.append(top, track);
+      stats.appendChild(wrap);
+      this.bars.set(row.key, { fill, value });
+    }
+
+    // Actions.
+    const actions = document.createElement('div');
+    actions.className = 'builder-actions';
+    const mk = (text: string, fn: () => void) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.addEventListener('click', fn);
+      return b;
+    };
+    actions.append(mk('Undo', cb.onUndo), mk('Clear', cb.onClear), mk('Drive ▶', cb.onExit));
+
+    this.root.append(palette, stats, actions);
+    parent.appendChild(this.root);
+  }
+
+  update(stats: RobotStats): void {
+    for (const row of STAT_ROWS) {
+      const bar = this.bars.get(row.key);
+      if (!bar) continue;
+      const value = stats[row.key];
+      const frac = Math.max(0, Math.min(1, value / STAT_MAX[row.key]));
+      bar.fill.style.width = `${frac * 100}%`;
+      // Red below a third, yellow to two-thirds, green above, like REBUILD.
+      bar.fill.dataset.level = frac < 0.34 ? 'low' : frac < 0.67 ? 'mid' : 'high';
+      bar.value.textContent = displayValue(row.key, value);
+    }
+    this.chips.replaceChildren(
+      ...stats.roles.map((role) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip';
+        chip.textContent = role.toUpperCase();
+        return chip;
+      }),
+    );
+  }
+
+  show(): void {
+    this.root.style.display = 'flex';
+  }
+
+  hide(): void {
+    this.root.style.display = 'none';
+  }
+}

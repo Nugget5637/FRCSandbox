@@ -68,6 +68,7 @@ export {
   type RobotBlueprint,
   type RobotGroup,
 } from './blueprint';
+export { STAT_MAX, computeStats, type RobotStats } from './stats';
 export {
   DEMO_ROBOT,
   DEMO_ROBOT_SPEC,

@@ -140,7 +140,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     mass: 1.0,
     currentDraw: 30,
     // reach and width of the capture zone; capacity contribution
-    props: { reach: 0.25, width: 0.5 },
+    props: { reach: 0.25, width: 0.5, intakeRate: 4 },
     hollow: false,
   },
   {
@@ -172,7 +172,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     mass: 2.0,
     currentDraw: 60,
     // launch speed and pitch; the client may tune these per robot
-    props: { launchSpeed: 6.4, launchPitch: Math.PI / 3, height: 0.5 },
+    props: { launchSpeed: 6.4, launchPitch: Math.PI / 3, height: 0.5, fireRate: 8 },
     hollow: false,
   },
   {
