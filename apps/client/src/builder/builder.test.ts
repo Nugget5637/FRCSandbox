@@ -29,11 +29,13 @@ describe('BuilderScene', () => {
     expect(bp.placements[0]!.partId).toBe('swerve-module');
   });
 
-  it('refuses to place the same cell twice', () => {
+  it('refuses to place a part overlapping another', () => {
     const b = new BuilderScene(16 / 9);
-    b.selectPart('swerve-module');
+    // A hopper occupies many cells, so a second part at the same spot overlaps it.
+    b.selectPart('hopper');
     expect(b.placeAt(CENTER)).toBe(true);
-    expect(b.placeAt(CENTER)).toBe(false); // same cell occupied
+    b.selectPart('indexer');
+    expect(b.placeAt(CENTER)).toBe(false); // overlaps the hopper's footprint
     expect(b.partCount).toBe(1);
   });
 

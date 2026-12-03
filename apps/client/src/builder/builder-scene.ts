@@ -19,9 +19,21 @@ import {
 
 const GRID_CELLS = 40; // build area is 40x40 cells (~1 m square)
 const ALLIANCE_BLUE = 0x2563eb;
-const PART_COLOR = 0x8b93a7;
 const GHOST_OK = 0x34d399;
 const GHOST_BAD = 0xef4444;
+
+/** Per-role colors so parts read as recognizable FRC objects, not gray blocks. */
+const ROLE_COLOR: Record<string, number> = {
+  structure: 0x9aa3b2, // aluminum
+  drivetrain: 0x374151, // dark swerve module
+  intake: 0x22c55e, // green roller
+  transport: 0xf59e0b, // amber hopper/indexer
+  shooter: 0xef4444, // red flywheel
+  placer: 0x8b5cf6, // purple arm/gripper
+  climber: 0x06b6d4, // cyan hook
+};
+
+const BLACK_ROLLER = 0x111827;
 
 export interface PlacedPartView {
   partId: string;
@@ -54,6 +66,126 @@ function partGeometry(part: PartDefinition): THREE.BufferGeometry {
     return g;
   }
   return new THREE.BoxGeometry(x, y, z);
+}
+
+function lambert(
+  color: number,
+  opts: THREE.MeshLambertMaterialParameters = {},
+): THREE.MeshLambertMaterial {
+  return new THREE.MeshLambertMaterial({ color, ...opts });
+}
+
+/**
+ * Builds a simplified-but-recognizable FRC-object mesh for a part, instead of a
+ * plain colored block. Each role gets a distinctive silhouette: swerve modules
+ * get a wheel, intakes a black roller, hoppers an open-topped bin, shooters twin
+ * flywheels, arms a pivot with a gripper, climbers a hook. Returns an invisible
+ * container mesh holding the detail group, so callers treat it as one object.
+ */
+function buildPartMesh(part: PartDefinition): THREE.Mesh {
+  const [x, y, z] = partFootprint(part);
+  const color = ROLE_COLOR[part.role] ?? 0x9aa3b2;
+  const group = new THREE.Group();
+
+  switch (part.role) {
+    case 'drivetrain': {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(x, y, z * 0.7), lambert(color));
+      body.position.z = z * 0.15;
+      const wheel = new THREE.Mesh(
+        new THREE.CylinderGeometry(z * 0.35, z * 0.35, Math.min(x, y) * 0.6, 16),
+        lambert(BLACK_ROLLER),
+      );
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.z = -z * 0.3;
+      group.add(body, wheel);
+      break;
+    }
+    case 'intake': {
+      const roller = new THREE.Mesh(partGeometry(part), lambert(BLACK_ROLLER));
+      group.add(roller);
+      for (const s of [-1, 1]) {
+        const cap = new THREE.Mesh(
+          new THREE.CylinderGeometry(x * 0.55, x * 0.55, x * 0.08, 16),
+          lambert(color),
+        );
+        cap.rotation.z = Math.PI / 2;
+        cap.position.x = s * (y / 2);
+        group.add(cap);
+      }
+      break;
+    }
+    case 'transport': {
+      if (part.hollow) {
+        const t = Math.min(x, y) * 0.08;
+        const mat = lambert(color, { transparent: true, opacity: 0.85 });
+        const wall = (w: number, h: number, px: number, py: number) => {
+          const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, z), mat);
+          m.position.set(px, py, 0);
+          group.add(m);
+        };
+        wall(x, t, 0, y / 2 - t / 2);
+        wall(x, t, 0, -y / 2 + t / 2);
+        wall(t, y, x / 2 - t / 2, 0);
+        wall(t, y, -x / 2 + t / 2, 0);
+        const floor = new THREE.Mesh(new THREE.BoxGeometry(x, y, t), mat);
+        floor.position.z = -z / 2 + t / 2;
+        group.add(floor);
+      } else {
+        const body = new THREE.Mesh(new THREE.BoxGeometry(x, y, z * 0.7), lambert(color));
+        body.position.z = -z * 0.15;
+        const roller = new THREE.Mesh(
+          new THREE.CylinderGeometry(z * 0.25, z * 0.25, y * 0.9, 12),
+          lambert(BLACK_ROLLER),
+        );
+        roller.rotation.x = Math.PI / 2;
+        roller.position.z = z * 0.3;
+        group.add(body, roller);
+      }
+      break;
+    }
+    case 'shooter': {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(x, y, z * 0.8), lambert(color));
+      group.add(body);
+      for (const s of [-1, 1]) {
+        const wheel = new THREE.Mesh(
+          new THREE.CylinderGeometry(z * 0.3, z * 0.3, x * 0.5, 16),
+          lambert(BLACK_ROLLER),
+        );
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(0, s * y * 0.2, z * 0.35);
+        group.add(wheel);
+      }
+      break;
+    }
+    case 'placer': {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(x * 0.5, y * 0.5, z), lambert(color));
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(x, y, z * 0.15), lambert(BLACK_ROLLER));
+      grip.position.z = z / 2;
+      group.add(arm, grip);
+      break;
+    }
+    case 'climber': {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(x * 0.4, y * 0.4, z), lambert(color));
+      const hook = new THREE.Mesh(
+        new THREE.TorusGeometry(x * 0.4, x * 0.12, 8, 16, Math.PI),
+        lambert(color),
+      );
+      hook.position.z = z / 2;
+      hook.rotation.x = Math.PI / 2;
+      group.add(rail, hook);
+      break;
+    }
+    default: {
+      group.add(new THREE.Mesh(partGeometry(part), lambert(color)));
+    }
+  }
+
+  const container = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({ visible: false }),
+  );
+  container.add(group);
+  return container;
 }
 
 export class BuilderScene {
@@ -163,16 +295,55 @@ export class BuilderScene {
   hover(ndc: THREE.Vector2): void {
     if (!this.ghost || !this.selectedPartId) return;
     const cell = this.cellUnderCursor(ndc);
-    if (!cell) return;
-    this.ghost.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, cell[2] * CELL_SIZE + 0.05);
-    const ok = !this.isOccupied(cell);
+    const part = this.catalog.get(this.selectedPartId);
+    if (!cell || !part) return;
+    const z = this.dropZ(part, cell);
+    this.ghost.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, z);
+    const ok = !this.overlaps(part, cell);
     (this.ghost.material as THREE.MeshLambertMaterial).color.setHex(ok ? GHOST_OK : GHOST_BAD);
   }
 
-  private isOccupied(cell: [number, number, number]): boolean {
-    return this.placed.some(
-      (p) => p.cell[0] === cell[0] && p.cell[1] === cell[1] && p.cell[2] === cell[2],
-    );
+  /** The cells a part occupies if its origin is at `cell`, as [x,y,z] ranges. */
+  private occupiedCells(
+    part: PartDefinition,
+    cell: [number, number, number],
+  ): {
+    min: [number, number, number];
+    max: [number, number, number];
+  } {
+    const [fx, fy, fz] = partFootprint(part);
+    const cx = Math.max(1, Math.round(fx / CELL_SIZE));
+    const cy = Math.max(1, Math.round(fy / CELL_SIZE));
+    const cz = Math.max(1, Math.round(fz / CELL_SIZE));
+    return {
+      min: [cell[0], cell[1], cell[2]],
+      max: [cell[0] + cx - 1, cell[1] + cy - 1, cell[2] + cz - 1],
+    };
+  }
+
+  /** True if placing `part` at `cell` would overlap any existing part's cells. */
+  private overlaps(part: PartDefinition, cell: [number, number, number]): boolean {
+    const a = this.occupiedCells(part, cell);
+    return this.placed.some((p) => {
+      const existing = this.catalog.get(p.partId);
+      if (!existing) return false;
+      const b = this.occupiedCells(existing, p.cell);
+      // Axis-aligned cell-range intersection on all three axes.
+      return (
+        a.min[0] <= b.max[0] &&
+        a.max[0] >= b.min[0] &&
+        a.min[1] <= b.max[1] &&
+        a.max[1] >= b.min[1] &&
+        a.min[2] <= b.max[2] &&
+        a.max[2] >= b.min[2]
+      );
+    });
+  }
+
+  /** Visual z of a part's center when placed at `cell`. */
+  private dropZ(part: PartDefinition, cell: [number, number, number]): number {
+    const [, , fz] = partFootprint(part);
+    return cell[2] * CELL_SIZE + fz / 2;
   }
 
   /** Places the selected part at the cursor. Returns true if it was placed. */
@@ -181,13 +352,10 @@ export class BuilderScene {
     const part = this.catalog.get(this.selectedPartId);
     if (!part) return false;
     const cell = this.cellUnderCursor(ndc);
-    if (!cell || this.isOccupied(cell)) return false;
+    if (!cell || this.overlaps(part, cell)) return false;
 
-    const mesh = new THREE.Mesh(
-      partGeometry(part),
-      new THREE.MeshLambertMaterial({ color: PART_COLOR }),
-    );
-    mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, cell[2] * CELL_SIZE + 0.05);
+    const mesh = buildPartMesh(part);
+    mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell));
     this.scene.add(mesh);
     const view: PlacedPartView = { partId: part.id, cell, orientation: 0, mesh };
     if (group) view.group = group;
