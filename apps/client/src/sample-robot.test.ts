@@ -53,11 +53,25 @@ function builderCellBox(
   };
 }
 
-function boxesOverlapXY(
-  a: ReturnType<typeof builderCellBox>,
-  b: ReturnType<typeof builderCellBox>,
+/**
+ * True if box `outer` fully SPANS box `inner` on both x and y: outer's interval
+ * starts at or before inner's and ends at or after it on each axis. This is the
+ * rendered-span condition the belly pan must meet (issue #1: the earlier fix
+ * only asserted interval OVERLAP in the sim frame, which passed while the pan
+ * rendered as a small square that never reached the modules). A covering box in
+ * the centered builder render is what makes the pan look like one plate under
+ * all four modules.
+ */
+function boxSpansXY(
+  outer: ReturnType<typeof builderCellBox>,
+  inner: ReturnType<typeof builderCellBox>,
 ): boolean {
-  return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
+  return (
+    outer.minX <= inner.minX &&
+    outer.maxX >= inner.maxX &&
+    outer.minY <= inner.minY &&
+    outer.maxY >= inner.maxY
+  );
 }
 
 function placementBox(bp: RobotBlueprint, catalog: Map<string, PartDefinition>, index: number) {
@@ -82,12 +96,14 @@ describe('SAMPLE_BLUEPRINT', () => {
     expect(bp.placements).toHaveLength(5);
   });
 
-  it('belly pan footprint overlaps all four modules in the builder render', () => {
+  it('belly pan render spans every module and is centered on their centroid', () => {
     // The user sees the builder's center-on-cell render. Under that convention
-    // the pan must actually span the four modules (issue #1: the pan rendered
-    // as a small centered square that never reached the modules). Compute each
-    // part's occupied cell box the way the builder draws it and assert the pan
-    // overlaps every swerve module on both x and y.
+    // the pan's rendered mesh must COVER each module (issue #1: the pan rendered
+    // as a small centered square that never reached the modules; the prior fix
+    // only asserted sim-frame interval overlap, which hid the visual bug).
+    // Compute each part's occupied cell box the way the builder draws it and
+    // assert the pan box spans every swerve module on both x and y, and that the
+    // pan is centered on the four modules' centroid.
     const bp = loadBlueprint(SAMPLE_BLUEPRINT);
     const catalog = starterCatalog();
     const panIndex = bp.placements.findIndex((p) => p.partId === 'plate-flat');
@@ -99,10 +115,23 @@ describe('SAMPLE_BLUEPRINT', () => {
       .filter((i) => i >= 0);
     expect(moduleIndices).toHaveLength(4);
 
-    for (const i of moduleIndices) {
-      const moduleBox = placementBox(bp, catalog, i);
-      expect(boxesOverlapXY(panBox, moduleBox)).toBe(true);
+    const moduleBoxes = moduleIndices.map((i) => placementBox(bp, catalog, i));
+    for (const moduleBox of moduleBoxes) {
+      // Rendered span: pan min <= module min and pan max >= module max on both
+      // axes, so the pan visibly covers the module (not mere overlap).
+      expect(boxSpansXY(panBox, moduleBox)).toBe(true);
     }
+
+    // The pan's rendered center must sit on the centroid of the four modules,
+    // so the plate reads as centered under the drivebase rather than off to one
+    // corner. Centers are in cell units (the builder draws at cell*CELL_SIZE).
+    const pan = bp.placements[panIndex]!;
+    const moduleCenterX =
+      moduleIndices.reduce((s, i) => s + bp.placements[i]!.cell[0], 0) / moduleIndices.length;
+    const moduleCenterY =
+      moduleIndices.reduce((s, i) => s + bp.placements[i]!.cell[1], 0) / moduleIndices.length;
+    expect(pan.cell[0]).toBe(moduleCenterX);
+    expect(pan.cell[1]).toBe(moduleCenterY);
   });
 
   it('keeps every part connected to the drivetrain', () => {

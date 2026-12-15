@@ -8,32 +8,41 @@
  *
  * This starter is a bare DRIVEBASE: four swerve modules at the corners of a
  * square frame, bridged by a single "belly pan" (a flat plate resized to span
- * the square). The pan's footprint overlaps all four modules, so the
- * drivetrain-connectivity flood-fill keeps every part. Nothing else is placed:
- * no hopper, intake, or shooter. It is legal to drive (it has a drivetrain) and
- * nothing more, giving the player a clean base to build on.
+ * the square). The pan's rendered mesh covers all four modules, so the base
+ * reads as one connected plate, and the drivetrain-connectivity flood-fill
+ * keeps every part. Nothing else is placed: no hopper, intake, or shooter. It
+ * is legal to drive (it has a drivetrain) and nothing more, giving the player a
+ * clean base to build on.
+ *
+ * GEOMETRY NOTE (issue #1): the two footprint conventions disagree. The builder
+ * RENDERS a part as a mesh of its footprint centered on its cell (occupiedCells
+ * centers it: min = cell - floor(cells / 2)), so what the player sees is a
+ * centered box. The sim's connectivity flood-fill instead ANCHORS a part's box
+ * at its cell and extends +x/+y (cellBox: min = cell, max = cell + cells - 1),
+ * and only counts touching/adjacent boxes as connected. A plate centered on
+ * [0,0] only extends +x/+y a few cells in the sim frame, so modules on the -x/-y
+ * side must stay within ~4 cells of the pan cell for the sim boxes to touch.
+ *
+ * So the modules sit symmetrically at +/-4 cells about the pan cell [0,0]: the
+ * pan's RENDERED mesh (0.35 m = 14 cells, centered, spans [-7, 6] in cells /
+ * [-0.175, 0.175] m) covers every module's rendered box (0.1 m = 4 cells,
+ * centered at +/-4 => [2,5] or [-6,-3] / [-0.1516, 0.1516] m) on both x and y
+ * with margin, and the pan is centered on the four-module centroid. In the sim
+ * frame the pan box is [0, 13] and each module box ([4,7] or [-4,-1]) touches
+ * it, so connectivity keeps all five parts. The pan is plain structure, so the
+ * compiled robot is a pure, legal drivebase.
  */
 export const SAMPLE_BLUEPRINT = {
   formatVersion: 1,
   name: 'Drivebase',
   placements: [
-    // Four swerve modules at the corners of a 12-cell square, straddling the
-    // belly pan below. These cells are chosen so the pan overlaps every module
-    // under BOTH footprint conventions at once: the builder renders a part
-    // centered on its cell (the 22-cell pan at [0,0] spans cells -11..10), while
-    // the sim's connectivity flood-fill anchors a part at its cell and extends
-    // +x/+y (the pan spans cells 0..21). With the modules at these corners each
-    // module box overlaps the pan box by at least 3 cells on each axis in the
-    // builder render, and stays face-adjacent to the pan in the sim, so the pan
-    // visually bridges the four modules and connectivity keeps all five parts.
-    { partId: 'swerve-module', cell: [-2, -2, 0], group: 'drivetrain-1' },
-    { partId: 'swerve-module', cell: [10, -2, 0], group: 'drivetrain-1' },
-    { partId: 'swerve-module', cell: [-2, 10, 0], group: 'drivetrain-1' },
-    { partId: 'swerve-module', cell: [10, 10, 0], group: 'drivetrain-1' },
-    // One belly pan spanning the full square (~0.55 m = 22 cells per side), so
-    // its footprint overlaps all four modules and holds the base together. It
-    // is plain structure with no group.
-    { partId: 'plate-flat', cell: [0, 0, 0], size: [0.55, 0.55, 0.02] },
+    { partId: 'swerve-module', cell: [-4, -4, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [4, -4, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [-4, 4, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [4, 4, 0], group: 'drivetrain-1' },
+    // Belly pan centered on the module centroid [0,0], 0.35 m per side so its
+    // centered render covers all four modules. Plain structure, no group.
+    { partId: 'plate-flat', cell: [0, 0, 0], size: [0.35, 0.35, 0.02] },
   ],
   groups: [{ id: 'drivetrain-1', role: 'drivetrain' }],
 };
