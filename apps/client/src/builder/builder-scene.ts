@@ -374,6 +374,27 @@ export class BuilderScene {
     this.placed.length = 0;
   }
 
+  /** Replaces the current build with the parts from a blueprint. */
+  loadBlueprint(blueprint: RobotBlueprint): void {
+    this.clear();
+    for (const placement of blueprint.placements) {
+      const part = this.catalog.get(placement.partId);
+      if (!part) continue;
+      const mesh = buildPartMesh(part);
+      const cell = placement.cell;
+      mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell));
+      this.scene.add(mesh);
+      const view: PlacedPartView = {
+        partId: part.id,
+        cell,
+        orientation: placement.orientation,
+        mesh,
+      };
+      if (placement.group) view.group = placement.group;
+      this.placed.push(view);
+    }
+  }
+
   /**
    * A blueprint that is always safe to compute stats from, even mid-build.
    * compileBlueprint requires a drivetrain and at least one part; while the
@@ -417,6 +438,11 @@ export class BuilderScene {
 
   get partCount(): number {
     return this.placed.length;
+  }
+
+  /** True if the current build has at least one drivetrain part (drivable). */
+  hasDrivetrain(): boolean {
+    return this.placed.some((p) => this.catalog.get(p.partId)?.role === 'drivetrain');
   }
 
   dispose(): void {

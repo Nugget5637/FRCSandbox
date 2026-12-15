@@ -64,4 +64,31 @@ describe('BuilderScene', () => {
     const p = b.camera.position;
     expect(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)).toBe(true);
   });
+
+  it('reports a drivetrain only once a drivetrain part is placed', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('roller-intake');
+    b.placeAt(CENTER);
+    expect(b.hasDrivetrain()).toBe(false);
+    b.selectPart('swerve-module');
+    b.placeAt(new THREE.Vector2(0.2, 0.2));
+    expect(b.hasDrivetrain()).toBe(true);
+  });
+
+  it('loads a blueprint and reads the same parts back', () => {
+    const b = new BuilderScene(16 / 9);
+    b.loadBlueprint({
+      formatVersion: 1,
+      name: 'Loaded',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0], orientation: 0 },
+        { partId: 'hopper', cell: [5, 5, 1], orientation: 0, group: 't' },
+      ],
+      groups: [{ id: 't', role: 'transport' }],
+    });
+    expect(b.partCount).toBe(2);
+    expect(b.hasDrivetrain()).toBe(true);
+    const bp = b.toBlueprint('Out');
+    expect(bp.placements.map((p) => p.partId).sort()).toEqual(['hopper', 'swerve-module']);
+  });
 });

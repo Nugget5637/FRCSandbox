@@ -43,23 +43,35 @@ const hudCanvas: HTMLCanvasElement = hudCanvasEl;
 const reefscape = new URLSearchParams(location.search).get('pack') === 'reefscape';
 const pack = loadGamePack(reefscape ? reefscapeData : rebuiltData);
 
-// Milestone 4 stage 1: the robot is compiled from a blueprint (parts + roles)
-// rather than a hand-written spec. SAMPLE_BLUEPRINT stands in until the 3D
-// builder UI (later stages) lets players make their own. The frame is clamped
-// to a legal size so the sample fits both packs.
-const compiled = compileBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
-const spec: RobotSpec = {
-  ...compiled.spec,
-  frame: { length: 0.6858, width: 0.6858, height: 0.5 },
-  mass: Math.min(compiled.spec.mass, 52),
-  intake: { ...compiled.spec.intake, width: 0.6, capacity: 40 },
-  release: { height: 0.5, speed: 6.4, pitch: (70 * Math.PI) / 180 },
-};
+/**
+ * Compiles a blueprint into a drive-ready spec, clamped to the pack's robot
+ * rules so a player's creation is always legal to drive. Milestone 4 stage 1
+ * derives rough capabilities; the sample blueprint stands in until the player
+ * builds their own in The Pits (press B).
+ */
+function specFromBlueprint(bp: Parameters<typeof loadBlueprint>[0]): RobotSpec {
+  const { spec } = compileBlueprint(loadBlueprint(bp));
+  const r = pack.robotRules;
+  // Shrink the frame to fit the perimeter and height limits if needed.
+  let { length, width, height } = spec.frame;
+  const perimeter = 2 * (length + width);
+  if (perimeter > r.maxFramePerimeter) {
+    const k = r.maxFramePerimeter / perimeter;
+    length *= k;
+    width *= k;
+  }
+  height = Math.min(height, r.maxHeight);
+  return {
+    ...spec,
+    frame: { length, width, height },
+    mass: Math.min(spec.mass, r.maxMass),
+  };
+}
 
 const robot: RobotEntry = {
   id: 'blue-1',
   alliance: 'blue',
-  spec,
+  spec: specFromBlueprint(SAMPLE_BLUEPRINT),
   // REEFSCAPE robots start between the ROBOT STARTING LINE and the BARGE, facing the reef.
   start: reefscape ? { x: 7.9, y: 6.0, yaw: Math.PI } : { x: 2.0, y: 4.0345, yaw: 0 },
   preload: pack.preload?.maxPerRobot ?? 0,
@@ -169,8 +181,14 @@ function resizeBuilder(): void {
   builder.setAspect(view.clientWidth / view.clientHeight);
 }
 
+let builderSeeded = false;
 function enterBuilder(): void {
   mode = 'build';
+  // Seed the builder with the starter robot the first time, like BRX's stock robot.
+  if (!builderSeeded) {
+    builder.loadBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
+    builderSeeded = true;
+  }
   builderUI.show();
   hudCanvas.style.display = 'none';
   builderUI.update(computeStats(builder.toBlueprintSafe()));
@@ -181,6 +199,13 @@ function exitBuilder(): void {
   mode = 'drive';
   builderUI.hide();
   hudCanvas.style.display = '';
+
+  // If the player built a drivable robot, use it. Otherwise keep the current one.
+  if (builder.hasDrivetrain()) {
+    robot.spec = specFromBlueprint(builder.toBlueprint('My robot'));
+    robot.preload = pack.preload?.maxPerRobot ?? 0;
+    void restart();
+  }
 }
 
 function frame(now: number): void {
