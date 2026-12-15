@@ -42,6 +42,12 @@ A free-placement (Trailmakers-style) 3D builder where players assemble a robot f
 - The builder keeps an **undo/redo history** and an **internal in-memory clipboard** (not the OS clipboard). Standard shortcuts: **Ctrl+Z** undo, **Ctrl+Y** and **Ctrl+Shift+Z** redo, **Ctrl+C / Ctrl+X / Ctrl+V** copy / cut / paste, **Ctrl+A** select all, and **Delete / Backspace** remove.
 - Pasting a hopper **deep-copies its interior** with fresh `parentIndex` pointers, so the interior modules travel with the hopper and stay correctly linked after the paste.
 
+### Interaction modes, camera gestures, and box-select
+
+- The builder has explicit **interaction modes** surfaced by a SolidWorks-style **top-middle toolbar** with **Select/Place**, **Rotate**, and **Pan** toggles. The active mode decides what a left-drag on the scene does, so the player chooses between placing/selecting, rotating the held part, and panning the view without fighting the camera.
+- **Camera gestures** are split off the left button so left-drag stays free for building: **right-drag orbits**, **Alt+right-drag** orbits with the orbit **constrained** to a single axis, and **middle-drag pans**. Right-click no longer deselects (deselection is Esc or re-clicking the palette item), which frees the right button for orbit.
+- **Box-select:** in Select/Place mode a **left-drag over empty space** draws a rubber-band rectangle and selects every placed part whose screen projection falls inside it, so the player can grab and operate on several parts at once.
+
 ## Parts: an extensible data catalog, not hardcoded
 
 Parts are data, so the list is open-ended. Anyone (owner, community, another account) adds a part by adding a catalog entry, no engine change. Ships with a starter set covering common archetypes across recent seasons (Charged Up through Rebuilt); research those from text sources (build blogs, Chief Delphi, design handbooks) to make the starter set representative. There is no database of robot mechanisms and video (e.g. Behind the Bumpers) can't be auto-ingested; new real designs are added by a human classifying them into catalog entries.
@@ -61,6 +67,11 @@ Part kinds:
 ## Scoring-element basis
 
 A tagged module declares how it interacts with the field via interaction types the engine understands: `shoot`, `place` (coral alignment), `climb` (engage a cage/rung and hold the robot), `intake`/`feed`. The pack marks what is climbable or scoreable; the robot side plus a matching scoring hook make "align with coral" and "climbing" work. New interactions are added as needed, same pattern as REEFSCAPE's format growth.
+
+### Intake gating and the storage indicator (gameplay side)
+
+- **Intake-rate gating:** on the field, `tryIntake` requires a **nonzero intake rate** in addition to geometry and remaining capacity. A robot whose compiled spec has a zero intake rate (no working intake, or an intake turned down to nothing) **cannot pick up a piece**, and the attempt is recorded in the event log as a gated/failed intake rather than silently doing nothing. This stops a bot with no real intake from vacuuming pieces off the floor.
+- **Storage indicator:** a **bottom-left HUD indicator** shows the robot's current stored-piece state against its capacity. When the robot's **capacity is >= 3** it reads as a **running number** (pieces held out of capacity); when **capacity is <= 2** it collapses to a **green/red light** (green when there is room, red when full), since a small count is easier to read at a glance as a light than a number. It is drawn on the existing 2D HUD canvas overlay alongside the other readouts.
 
 ## Stats panel (from owner's reference image)
 
