@@ -32,6 +32,16 @@ A free-placement (Trailmakers-style) 3D builder where players assemble a robot f
 - **Containment data model (chosen):** an optional `parentIndex` on each placement (plus a reused `cell`). When `parentIndex` is set, the placement lives inside `placements[parentIndex]` and its `cell` is read in the hopper's **local interior frame** (floor corner origin, same CELL_SIZE units). Placements stay **flat** (no nested `contents[]`), so existing flat iteration over counts/roles/limits/groups and the builder's flat `PlacedPartView[]` keep working without recursion, and containment round-trips cleanly through JSON/`loadBlueprint`.
 - **Containment rules:** only a hollow part (a hopper) can be a parent; a child may not be a drivetrain, a shooter, or another hollow part; and the child must physically fit inside the parent's interior volume = footprint minus wall thickness per side (shared `HOPPER_WALL_FRACTION`, mirroring the builder-scene hollow mesh). Oversize children and interior sibling overlap are rejected.
 
+### Selection model
+
+- One active selection drives the builder. Click a palette item to **select** it; re-click the same item, press **Esc**, or **right-click** to **deselect**. The ghost preview and placement follow the selected palette part.
+- With nothing selected, click a **placed part** to select it, and click a **hopper** to **enter its interior** (the banner shows the open container; drop modules into interior cells, Esc to exit). Entering a hopper is only reachable when no palette part is selected, which is why deselection matters: before deselection existed the hopper-interior flow could not be reached.
+
+### Undo/redo and standard Ctrl commands
+
+- The builder keeps an **undo/redo history** and an **internal in-memory clipboard** (not the OS clipboard). Standard shortcuts: **Ctrl+Z** undo, **Ctrl+Y** and **Ctrl+Shift+Z** redo, **Ctrl+C / Ctrl+X / Ctrl+V** copy / cut / paste, **Ctrl+A** select all, and **Delete / Backspace** remove.
+- Pasting a hopper **deep-copies its interior** with fresh `parentIndex` pointers, so the interior modules travel with the hopper and stay correctly linked after the paste.
+
 ## Parts: an extensible data catalog, not hardcoded
 
 Parts are data, so the list is open-ended. Anyone (owner, community, another account) adds a part by adding a catalog entry, no engine change. Ships with a starter set covering common archetypes across recent seasons (Charged Up through Rebuilt); research those from text sources (build blogs, Chief Delphi, design handbooks) to make the starter set representative. There is no database of robot mechanisms and video (e.g. Behind the Bumpers) can't be auto-ingested; new real designs are added by a human classifying them into catalog entries.
