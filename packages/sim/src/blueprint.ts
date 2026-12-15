@@ -294,6 +294,9 @@ function partFootprint(
   switch (part.shape.kind) {
     case 'box':
     case 'plate':
+    // A notched plate's footprint is its full rectangle: the corner cutouts are
+    // a rendered detail, so the pan still bridges all four modules.
+    case 'notched-plate':
       return part.shape.size;
     case 'cylinder':
       return [part.shape.radius * 2, part.shape.length, part.shape.radius * 2];

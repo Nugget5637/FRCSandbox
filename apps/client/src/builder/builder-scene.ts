@@ -76,6 +76,9 @@ function partFootprint(
   switch (part.shape.kind) {
     case 'box':
     case 'plate':
+    // A notched plate occupies its full rectangle; the corner cutouts are only
+    // a rendered detail, so grid/overlap math uses the whole rectangle.
+    case 'notched-plate':
       return part.shape.size;
     case 'cylinder':
       return [part.shape.radius * 2, part.shape.length, part.shape.radius * 2];
@@ -133,6 +136,56 @@ function bentPlateMesh(
     Math.sin(bendAngle) * (legB / 2),
   );
   group.add(bent);
+  return group;
+}
+
+/**
+ * Builds the belly-pan mesh: a rectangle of size [x, y] and thickness z with a
+ * rectangular notch removed from each of the four corners, each notch cut[0] by
+ * cut[1] meters. A swerve module passes up through each corner notch, so the pan
+ * reads as the chassis floor resting across the four modules. Built as a
+ * THREE.Shape outline that steps IN at every corner (the eight-point notched
+ * rectangle) and extruded to the plate thickness, so the holes are real gaps in
+ * the geometry, not painted on. Returned centered on the footprint origin in
+ * x/y (extrude runs along +z, so the group is shifted down by z/2) like the
+ * other part meshes. Notch sizes are clamped to under half the plate so a large
+ * cut cannot collapse the outline.
+ */
+function notchedPlateMesh(
+  size: readonly [number, number, number],
+  cornerCut: readonly [number, number],
+  material: THREE.Material,
+): THREE.Group {
+  const [x, y, z] = size;
+  const cx = Math.min(cornerCut[0], x * 0.49);
+  const cy = Math.min(cornerCut[1], y * 0.49);
+  const hx = x / 2;
+  const hy = y / 2;
+  // Trace the outline counter-clockwise from the bottom-left, cutting a
+  // rectangular step out of each corner. Each corner contributes two inset
+  // points instead of the single square corner.
+  const shape = new THREE.Shape();
+  shape.moveTo(-hx + cx, -hy);
+  shape.lineTo(hx - cx, -hy); // bottom edge
+  shape.lineTo(hx - cx, -hy + cy); // step up into bottom-right notch
+  shape.lineTo(hx, -hy + cy);
+  shape.lineTo(hx, hy - cy); // right edge
+  shape.lineTo(hx - cx, hy - cy); // step into top-right notch
+  shape.lineTo(hx - cx, hy);
+  shape.lineTo(-hx + cx, hy); // top edge
+  shape.lineTo(-hx + cx, hy - cy); // step into top-left notch
+  shape.lineTo(-hx, hy - cy);
+  shape.lineTo(-hx, -hy + cy); // left edge
+  shape.lineTo(-hx + cx, -hy + cy); // step into bottom-left notch
+  shape.closePath();
+
+  const geometry = new THREE.ExtrudeGeometry(shape, { depth: z, bevelEnabled: false });
+  const mesh = new THREE.Mesh(geometry, material);
+  // ExtrudeGeometry runs from z=0 to z=depth; center it on the footprint so the
+  // plate base sits at -z/2 like a boxed plate.
+  mesh.position.z = -z / 2;
+  const group = new THREE.Group();
+  group.add(mesh);
   return group;
 }
 
@@ -247,8 +300,18 @@ function buildPartMesh(part: PartDefinition, size?: [number, number, number]): T
     default: {
       // Structure parts (plates, tubes): honor the size override so a resize
       // actually rebuilds the mesh at the new dimensions. A bent plate becomes
-      // two tilted legs; everything else is a box sized to [x, y, z].
-      if (part.shape.kind === 'plate' && part.shape.bendAngle > 0) {
+      // two tilted legs; a belly pan becomes a notched rectangle; everything
+      // else is a box sized to [x, y, z].
+      if (part.shape.kind === 'notched-plate') {
+        // Scale the corner cut with a resize so the notches keep clearing the
+        // modules as the pan grows. The base cut is a fraction of the base size.
+        const [bx, by] = part.shape.size;
+        const cut: [number, number] = [
+          (part.shape.cornerCut[0] / bx) * x,
+          (part.shape.cornerCut[1] / by) * y,
+        ];
+        group.add(notchedPlateMesh([x, y, z], cut, lambert(color)));
+      } else if (part.shape.kind === 'plate' && part.shape.bendAngle > 0) {
         group.add(bentPlateMesh([x, y, z], part.shape.bendAngle, lambert(color)));
       } else {
         group.add(new THREE.Mesh(partGeometry(part, size), lambert(color)));

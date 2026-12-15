@@ -22,6 +22,9 @@ function partFootprint(
   switch (part.shape.kind) {
     case 'box':
     case 'plate':
+    // The belly pan's footprint is its full rectangle; the corner notches are a
+    // rendered detail, so grid/connectivity math uses the whole rectangle.
+    case 'notched-plate':
       return part.shape.size;
     case 'cylinder':
       return [part.shape.radius * 2, part.shape.length, part.shape.radius * 2];
@@ -87,12 +90,12 @@ function placementBox(bp: RobotBlueprint, catalog: Map<string, PartDefinition>, 
  * belly pan and leave the modules floating.
  */
 describe('SAMPLE_BLUEPRINT', () => {
-  it('is four swerve modules plus one structure belly pan', () => {
+  it('is four swerve modules plus one notched belly pan', () => {
     const bp = loadBlueprint(SAMPLE_BLUEPRINT);
     const swerve = bp.placements.filter((p) => p.partId === 'swerve-module');
-    const plates = bp.placements.filter((p) => p.partId === 'plate-flat');
+    const pans = bp.placements.filter((p) => p.partId === 'belly-pan');
     expect(swerve).toHaveLength(4);
-    expect(plates).toHaveLength(1);
+    expect(pans).toHaveLength(1);
     expect(bp.placements).toHaveLength(5);
   });
 
@@ -106,7 +109,7 @@ describe('SAMPLE_BLUEPRINT', () => {
     // pan is centered on the four modules' centroid.
     const bp = loadBlueprint(SAMPLE_BLUEPRINT);
     const catalog = starterCatalog();
-    const panIndex = bp.placements.findIndex((p) => p.partId === 'plate-flat');
+    const panIndex = bp.placements.findIndex((p) => p.partId === 'belly-pan');
     expect(panIndex).toBeGreaterThanOrEqual(0);
     const panBox = placementBox(bp, catalog, panIndex);
 
@@ -132,6 +135,57 @@ describe('SAMPLE_BLUEPRINT', () => {
       moduleIndices.reduce((s, i) => s + bp.placements[i]!.cell[1], 0) / moduleIndices.length;
     expect(pan.cell[0]).toBe(moduleCenterX);
     expect(pan.cell[1]).toBe(moduleCenterY);
+  });
+
+  it('belly pan carries four corner cutouts sized to clear a swerve module', () => {
+    // The cutouts are catalog DATA (a notched-plate shape with a cornerCut), so
+    // they are testable headlessly: the four corners of the notched rectangle
+    // are the four notches, one per swerve module. Assert the pan uses the
+    // notched shape and that each corner cut is large enough to clear a module
+    // (the swerve module footprint, ~0.1 m), so a module passes through it.
+    const catalog = starterCatalog();
+    const pan = catalog.get('belly-pan')!;
+    expect(pan.shape.kind).toBe('notched-plate');
+    if (pan.shape.kind !== 'notched-plate') return;
+    const [cutX, cutY] = pan.shape.cornerCut;
+    expect(cutX).toBeGreaterThan(0);
+    expect(cutY).toBeGreaterThan(0);
+
+    const moduleShape = catalog.get('swerve-module')!.shape;
+    expect(moduleShape.kind).toBe('box');
+    if (moduleShape.kind !== 'box') return;
+    const [modX, modY] = moduleShape.size;
+    // Each corner notch must be at least as large as a module footprint, so the
+    // module can rise through the corner it sits under.
+    expect(cutX).toBeGreaterThanOrEqual(modX);
+    expect(cutY).toBeGreaterThanOrEqual(modY);
+    // A notch may never span half the plate, or opposite corners would meet and
+    // the outline would collapse.
+    expect(cutX).toBeLessThan(pan.shape.size[0] / 2);
+    expect(cutY).toBeLessThan(pan.shape.size[1] / 2);
+  });
+
+  it('belly pan sits at a z above the swerve-module wheels', () => {
+    // The pan is the chassis floor resting ON TOP of the wheels, so its rendered
+    // underside must be above the module wheel top. Compute the wheel top from
+    // the same geometry buildPartMesh draws for a drivetrain part: the module
+    // mesh is centered at dropZ = moduleHeight/2, its wheel is offset down by
+    // 0.3 * moduleHeight with radius 0.35 * moduleHeight. The pan base sits at
+    // cell z * CELL_SIZE. (See the GEOMETRY NOTE in sample-robot.ts.)
+    const bp = loadBlueprint(SAMPLE_BLUEPRINT);
+    const catalog = starterCatalog();
+
+    const module = catalog.get('swerve-module')!;
+    expect(module.shape.kind).toBe('box');
+    if (module.shape.kind !== 'box') return;
+    const moduleHeight = module.shape.size[2];
+    const moduleDropZ = moduleHeight / 2; // base at cell z = 0
+    const wheelTop = moduleDropZ - moduleHeight * 0.3 + moduleHeight * 0.35;
+
+    const panIndex = bp.placements.findIndex((p) => p.partId === 'belly-pan');
+    const pan = bp.placements[panIndex]!;
+    const panBaseZ = pan.cell[2] * CELL_SIZE;
+    expect(panBaseZ).toBeGreaterThan(wheelTop);
   });
 
   it('keeps every part connected to the drivetrain', () => {

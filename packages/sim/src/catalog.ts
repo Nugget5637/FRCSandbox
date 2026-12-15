@@ -30,6 +30,8 @@ export const PartRoleSchema = z.enum([
 ]);
 export type PartRole = z.output<typeof PartRoleSchema>;
 
+const size2 = z.tuple([positive, positive]);
+
 /** Visual/collision shape of a part. Mirrors the pack piece/obstacle shapes. */
 const PartShapeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('box'), size: size3 }),
@@ -41,6 +43,18 @@ const PartShapeSchema = z.discriminatedUnion('kind', [
     size: size3,
     bendAngle: z.number().default(0),
     bendRadius: nonNegative.default(0),
+  }),
+  // A rectangular plate of `size` [x, y, z] with a rectangular notch cut out of
+  // each of the four corners, `cornerCut` [x, y] in meters per corner. This is
+  // the belly pan: a chassis floor that spans corner-to-corner of the four
+  // swerve modules with the modules passing up through the corner cutouts. The
+  // FOOTPRINT (for grid/connectivity) is still the full `size` rectangle, so the
+  // pan bridges all four modules; only the rendered mesh carries the holes. The
+  // cutouts are DATA here so they are testable without a GPU.
+  z.object({
+    kind: z.literal('notched-plate'),
+    size: size3,
+    cornerCut: size2,
   }),
 ]);
 export type PartShape = z.output<typeof PartShapeSchema>;
@@ -114,6 +128,22 @@ export const STARTER_CATALOG: PartDefinition[] = [
     role: 'structure',
     shape: { kind: 'plate', size: [0.3, 0.3, 0.005], bendAngle: 0, bendRadius: 0 },
     mass: 0.4,
+    currentDraw: 0,
+    props: {},
+    hollow: false,
+    resizable: true,
+  },
+  {
+    id: 'belly-pan',
+    name: 'Belly pan',
+    role: 'structure',
+    // The chassis floor: a rectangle reaching corner-to-corner of the four
+    // swerve modules, with a corner notch at each corner so a module passes up
+    // through it. The base size spans a ~0.3 m drivebase; cornerCut ~0.1 m
+    // clears one swerve module (a 0.1 m box). Resizable so the pan scales to
+    // whatever module spacing the player builds.
+    shape: { kind: 'notched-plate', size: [0.33, 0.33, 0.02], cornerCut: [0.1, 0.1] },
+    mass: 0.6,
     currentDraw: 0,
     props: {},
     hollow: false,
