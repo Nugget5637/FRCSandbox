@@ -314,21 +314,38 @@ function footprintCells(
 }
 
 /**
+ * Interior clearance of a hollow part (hopper), in METERS. The interior is the
+ * parent footprint minus wall thickness on each horizontal side and the floor
+ * below, taken straight from the real dimensions (the same `min(x,y)*fraction`
+ * walls the builder-scene mesh draws). Working in meters avoids the double
+ * rounding (footprint -> cells, then cells - wall-cells) that shaved whole cells
+ * off the interior and rejected parts that visibly fit.
+ */
+export function hopperInteriorMeters(
+  part: PartDefinition,
+  size?: readonly [number, number, number],
+): [number, number, number] {
+  const [fx, fy, fz] = partFootprint(part, size);
+  const wall = Math.min(fx, fy) * HOPPER_WALL_FRACTION;
+  return [Math.max(0, fx - 2 * wall), Math.max(0, fy - 2 * wall), Math.max(0, fz - wall)];
+}
+
+/**
  * Interior volume of a hollow part (hopper), in LOCAL cells. The interior is
  * the parent footprint minus wall thickness on each horizontal side and the
  * floor below, matching the builder-scene mesh. `min` is the floor corner where
- * a contained part's local cell [0,0,0] sits; `max` is inclusive.
+ * a contained part's local cell [0,0,0] sits; `max` is inclusive. Used to bound
+ * where a contained part's ORIGIN cell may sit; the physical fits-check in
+ * canContain works in meters (see hopperInteriorMeters) so a thin part that
+ * rests diagonally across the floor is not rejected by axis-aligned rounding.
  */
 export function hopperInterior(
   part: PartDefinition,
   size?: readonly [number, number, number],
 ): { min: [number, number, number]; max: [number, number, number] } {
-  const [fx, fy] = partFootprint(part, size);
-  const [cx, cy, cz] = footprintCells(part, size);
-  const wall = Math.max(1, Math.round((Math.min(fx, fy) * HOPPER_WALL_FRACTION) / CELL_SIZE));
-  const ix = Math.max(0, cx - 2 * wall);
-  const iy = Math.max(0, cy - 2 * wall);
-  const iz = Math.max(0, cz - wall); // floor only, open top
+  const [ix, iy, iz] = hopperInteriorMeters(part, size).map((m) =>
+    Math.max(0, Math.floor(m / CELL_SIZE)),
+  ) as [number, number, number];
   return { min: [0, 0, 0], max: [ix - 1, iy - 1, iz - 1] };
 }
 
@@ -371,10 +388,39 @@ export function isIllegalInteriorChild(child: PartDefinition): boolean {
 }
 
 /**
+ * Whether a child of real footprint `childFootprint` (meters) physically fits
+ * the interior clearance `interior` (meters). The two horizontal extents are
+ * compared conservatively but allow a long, thin part to rest DIAGONALLY on the
+ * floor: the smaller horizontal extent must fit the smaller interior side, and
+ * the larger may run up to the interior's horizontal diagonal (so a 0.5 m roller
+ * fits a 0.42 m-square interior the way it visibly does). The vertical extent
+ * must fit the interior height. A genuinely oversize part (too wide on both axes,
+ * or too tall) still fails.
+ */
+function footprintFitsInterior(
+  childFootprint: readonly [number, number, number],
+  interior: readonly [number, number, number],
+): boolean {
+  const eps = 1e-6;
+  if (childFootprint[2] > interior[2] + eps) return false;
+  const [cBig, cSmall] = [childFootprint[0], childFootprint[1]].sort((a, b) => b - a) as [
+    number,
+    number,
+  ];
+  const [iBig, iSmall] = [interior[0], interior[1]].sort((a, b) => b - a) as [number, number];
+  const diagonal = Math.hypot(interior[0], interior[1]);
+  if (cSmall > iSmall + eps) return false;
+  if (cBig > Math.max(iBig, diagonal) + eps) return false;
+  return true;
+}
+
+/**
  * Whether `child` (at `childCell`, in the parent's local interior frame) may be
  * contained by `parent`. Rules: the parent must be hollow; the child must not be
- * a drivetrain, shooter, or another hollow part; and the child's footprint must
- * fit entirely within the parent's interior volume (footprint minus walls).
+ * a drivetrain, shooter, or another hollow part; the child's ORIGIN cell must sit
+ * inside the interior floor; and the child's real footprint must physically fit
+ * the interior clearance (see footprintFitsInterior). Fit is checked in meters so
+ * a thin part resting diagonally is not rejected by axis-aligned cell rounding.
  */
 export function canContain(
   parentPart: PartDefinition,
@@ -387,14 +433,22 @@ export function canContain(
   if (isIllegalInteriorChild(childPart)) return false;
   const interior = hopperInterior(parentPart, parentSize);
   if (interior.max[0] < 0 || interior.max[1] < 0 || interior.max[2] < 0) return false;
-  const box = childInteriorBox(childPart, childCell, childSize);
-  return (
-    box.min[0] >= interior.min[0] &&
-    box.min[1] >= interior.min[1] &&
-    box.min[2] >= interior.min[2] &&
-    box.max[0] <= interior.max[0] &&
-    box.max[1] <= interior.max[1] &&
-    box.max[2] <= interior.max[2]
+  // The origin cell must land on the interior floor (keeps a part dropped far
+  // outside the hopper, e.g. local cell [100,0,0], from being accepted).
+  if (
+    childCell[0] < interior.min[0] ||
+    childCell[1] < interior.min[1] ||
+    childCell[2] < interior.min[2] ||
+    childCell[0] > interior.max[0] ||
+    childCell[1] > interior.max[1] ||
+    childCell[2] > interior.max[2]
+  ) {
+    return false;
+  }
+  // Physical fit in meters, allowing a long thin part to rest diagonally.
+  return footprintFitsInterior(
+    partFootprint(childPart, childSize),
+    hopperInteriorMeters(parentPart, parentSize),
   );
 }
 

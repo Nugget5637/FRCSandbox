@@ -254,6 +254,38 @@ describe('BuilderScene', () => {
     expect(hopper.parentIndex).toBeUndefined();
   });
 
+  it('previews the interior ghost on the hopper floor, not floating above it', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('hopper');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0, placed at the picked cell
+    expect(b.enterContainer(0)).toBe(true);
+    // An interior-legal part selected while the hopper is open.
+    b.selectPart('indexer');
+    const ghost = b.interiorGhostPlacement(CENTER);
+    expect(ghost).not.toBeNull();
+    // The hopper (0.5x0.5x0.4) sits with its base at z=0, so its top surface is
+    // at ~0.4 m. The interior ghost must rest near the interior floor (~0.09 m
+    // for the 0.1 m-tall indexer: 0.04 m wall + 0.05 m half-height), well below
+    // the hopper top, so it previews INSIDE rather than floating above.
+    const hopperTopZ = 0.4;
+    const interiorFloorChildZ = 0.04 + 0.05;
+    expect(ghost!.position.z).toBeLessThan(hopperTopZ);
+    expect(ghost!.position.z).toBeCloseTo(interiorFloorChildZ, 2);
+    expect(ghost!.ok).toBe(true);
+  });
+
+  it('colors the interior ghost red where the drop would not be accepted', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('hopper');
+    expect(b.placeAt(CENTER)).toBe(true);
+    expect(b.enterContainer(0)).toBe(true);
+    // A swerve module may never be contained, so the interior ghost reads red.
+    b.selectPart('swerve-module');
+    const ghost = b.interiorGhostPlacement(CENTER);
+    expect(ghost).not.toBeNull();
+    expect(ghost!.ok).toBe(false);
+  });
+
   it('cannot open a non-hollow part as a container', () => {
     const b = new BuilderScene(16 / 9);
     b.tryPlaceCell('swerve-module', [0, 0, 0]);
@@ -472,6 +504,36 @@ describe('BuilderScene', () => {
     b.selectPlaced(0);
     expect(b.hasSelectedPart).toBe(false);
     expect(b.selectedIndex).toBe(0);
+  });
+
+  it('picks the cell of the placed part under the cursor, not the empty cell behind it', () => {
+    const b = new BuilderScene(16 / 9);
+    // A swerve module under the cursor. Picking must return the module's own x/y
+    // cell (so a new part previews/places on top of it), honoring geometry rather
+    // than projecting onto the bare z=0 grid behind the part.
+    b.selectPart('swerve-module');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0, at the picked grid cell
+    const moduleCell = b.lastPlaced!.cell;
+    const picked = b.pickCell(CENTER)!;
+    expect(picked[0]).toBe(moduleCell[0]);
+    expect(picked[1]).toBe(moduleCell[1]);
+    // Placing a second part through the cursor stacks it strictly on top of the
+    // module, resting on the module's top cell (not phasing in at z=0).
+    const moduleTop = b.occupiedTopZ(0);
+    b.selectPart('indexer');
+    expect(b.placeAt(CENTER)).toBe(true); // index 1
+    const dropped = b.lastPlaced!;
+    expect(dropped.cell[0]).toBe(moduleCell[0]);
+    expect(dropped.cell[1]).toBe(moduleCell[1]);
+    expect(dropped.cell[2]).toBeGreaterThanOrEqual(moduleTop + 1);
+  });
+
+  it('picks the plain floor cell when the cursor is over empty grid', () => {
+    const b = new BuilderScene(16 / 9);
+    // Nothing placed: the pick falls back to the z=0 ground-plane cell.
+    const picked = b.pickCell(CENTER);
+    expect(picked).not.toBeNull();
+    expect(picked![2]).toBe(0);
   });
 
   it('placedUnderCursor returns the top-most placed part under the cursor', () => {

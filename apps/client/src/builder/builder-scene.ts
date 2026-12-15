@@ -3,7 +3,6 @@ import {
   CELL_SIZE,
   HOPPER_WALL_FRACTION,
   canContain,
-  hopperInterior,
   starterCatalog,
   type PartDefinition,
   type RobotBlueprint,
@@ -359,6 +358,24 @@ export class BuilderScene {
   }
 
   /**
+   * The grid cell the cursor is really over, honoring existing geometry. When
+   * the cursor is over a placed part, this returns that part's x/y cell (so a
+   * new part previews/places ON that part, resting on its top once stackHeight
+   * lifts it), instead of the bare z=0 cell BEHIND the part that a flat
+   * ground-plane raycast would hit. Over empty grid it falls back to the floor
+   * cell. The returned z is always 0; stackHeight() then lifts the drop onto
+   * whatever sits under the footprint. Exposed for headless placement tests.
+   */
+  pickCell(ndc: THREE.Vector2): [number, number, number] | null {
+    const hit = this.placedUnderCursor(ndc);
+    if (hit !== null) {
+      const part = this.placed[hit];
+      if (part) return [part.cell[0], part.cell[1], 0];
+    }
+    return this.cellUnderCursor(ndc);
+  }
+
+  /**
    * Moves the ghost to the cursor and colors it by whether placement is valid.
    *
    * The ghost must mirror tryPlaceCell exactly: parts auto-stack, so the ghost
@@ -369,9 +386,24 @@ export class BuilderScene {
    */
   hover(ndc: THREE.Vector2): void {
     if (!this.ghost || !this.selectedPartId) return;
-    const cell = this.cellUnderCursor(ndc);
     const part = this.catalog.get(this.selectedPartId);
-    if (!cell || !part) return;
+    if (!part) return;
+    // Interior mode: a hopper is open, so preview the ghost ON its interior floor
+    // at the real drop spot, not on the world grid above the hopper.
+    if (this.activeContainer !== null) {
+      const interior = this.interiorGhostPlacement(ndc);
+      if (!interior) return;
+      this.ghost.position.copy(interior.position);
+      (this.ghost.material as THREE.MeshLambertMaterial).color.setHex(
+        interior.ok ? GHOST_OK : GHOST_BAD,
+      );
+      return;
+    }
+    // World mode: pick the cell honoring existing parts (so hovering the top of
+    // a placed part previews on that part, not the empty cell behind it), then
+    // stack onto whatever sits under the footprint.
+    const cell = this.pickCell(ndc);
+    if (!cell) return;
     const stackZ = this.stackHeight(part, cell);
     const stacked: [number, number, number] = [cell[0], cell[1], stackZ];
     const z = this.dropZ(part, stacked);
@@ -466,7 +498,7 @@ export class BuilderScene {
    */
   tryPlace(ndc: THREE.Vector2, group?: string): { ok: true } | { ok: false; reason: string } {
     if (!this.selectedPartId) return { ok: false, reason: 'Pick a part first.' };
-    const cell = this.cellUnderCursor(ndc);
+    const cell = this.pickCell(ndc);
     if (!cell) return { ok: false, reason: 'Point at the build grid.' };
     return this.tryPlaceCell(this.selectedPartId, cell, group);
   }
@@ -900,6 +932,63 @@ export class BuilderScene {
     };
   }
 
+  /**
+   * True if `child` at `localCell` would overlap any sibling already inside the
+   * hopper at `parentIndex`, tested on all three axes in the local interior
+   * frame. Shared by the real interior placement and the interior ghost so the
+   * ghost's green/red can never disagree with whether the click places.
+   */
+  private interiorOverlaps(
+    parentIndex: number,
+    child: PartDefinition,
+    localCell: [number, number, number],
+  ): boolean {
+    const box = this.interiorCellBox(child, localCell);
+    return this.placed.some((p) => {
+      if (p.parentIndex !== parentIndex) return false;
+      const sib = this.catalog.get(p.partId);
+      if (!sib) return false;
+      const b = this.interiorCellBox(sib, p.cell, p.size);
+      return (
+        box.min[0] <= b.max[0] &&
+        box.max[0] >= b.min[0] &&
+        box.min[1] <= b.max[1] &&
+        box.max[1] >= b.min[1] &&
+        box.min[2] <= b.max[2] &&
+        box.max[2] >= b.min[2]
+      );
+    });
+  }
+
+  /**
+   * World position and validity of the interior ghost for the active container,
+   * or null when no container is open / nothing resolves. The ghost sits on the
+   * hopper interior floor at the real drop spot (interiorCellUnderCursor lifted
+   * by interiorStackHeight), via containedWorldPosition, so it previews exactly
+   * where tryPlaceInside would drop the part rather than floating above the
+   * hopper. `ok` mirrors tryPlaceInside (canContain + the interior overlap
+   * check), so the ghost color agrees with whether the click places. Exposed for
+   * headless tests of the interior ghost z.
+   */
+  interiorGhostPlacement(ndc: THREE.Vector2): { position: THREE.Vector3; ok: boolean } | null {
+    if (this.activeContainer === null || !this.selectedPartId) return null;
+    const parent = this.placed[this.activeContainer];
+    if (!parent) return null;
+    const parentPart = this.catalog.get(parent.partId);
+    if (!parentPart?.hollow) return null;
+    const child = this.catalog.get(this.selectedPartId);
+    if (!child) return null;
+    const local = this.interiorCellUnderCursor(ndc);
+    if (!local) return null;
+    const stackZ = this.interiorStackHeight(this.activeContainer, child, local);
+    const placedCell: [number, number, number] = [local[0], local[1], stackZ];
+    const position = this.containedWorldPosition(parent, parentPart, child, placedCell);
+    const ok =
+      canContain(parentPart, parent.size, child, placedCell) &&
+      !this.interiorOverlaps(this.activeContainer, child, placedCell);
+    return { position, ok };
+  }
+
   /** Places the selected part inside the active container at the cursor. */
   tryPlaceInsideCursor(ndc: THREE.Vector2): { ok: true } | { ok: false; reason: string } {
     if (this.activeContainer === null) return { ok: false, reason: 'No container is open.' };
@@ -933,23 +1022,9 @@ export class BuilderScene {
     if (!canContain(parentPart, parent.size, child, placedCell)) {
       return { ok: false, reason: `${child.name} won't fit inside ${parentPart.name}.` };
     }
-    // Interior overlap with siblings (same parent) on all three axes.
-    const box = this.interiorCellBox(child, placedCell);
-    const overlap = this.placed.some((p) => {
-      if (p.parentIndex !== parentIndex) return false;
-      const sib = this.catalog.get(p.partId);
-      if (!sib) return false;
-      const b = this.interiorCellBox(sib, p.cell, p.size);
-      return (
-        box.min[0] <= b.max[0] &&
-        box.max[0] >= b.min[0] &&
-        box.min[1] <= b.max[1] &&
-        box.max[1] >= b.min[1] &&
-        box.min[2] <= b.max[2] &&
-        box.max[2] >= b.min[2]
-      );
-    });
-    if (overlap) return { ok: false, reason: `${child.name} overlaps another part inside.` };
+    if (this.interiorOverlaps(parentIndex, child, placedCell)) {
+      return { ok: false, reason: `${child.name} overlaps another part inside.` };
+    }
 
     this.pushHistory();
     const mesh = buildPartMesh(child);

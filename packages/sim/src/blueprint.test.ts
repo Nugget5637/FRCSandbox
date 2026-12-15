@@ -255,6 +255,26 @@ describe('hopper containment', () => {
     expect(canContain(hopper, undefined, indexer, [0, 0, 0])).toBe(true);
   });
 
+  it('accepts a roller intake inside a DEFAULT hopper', () => {
+    // A roller intake (cylinder radius 0.03, length 0.5) visibly fits a default
+    // 0.5 m hopper by resting diagonally across the interior floor. The fit math
+    // compares real meters, so the long-but-thin cylinder is no longer rejected
+    // by axis-aligned cell rounding. Dropped at a sensible interior floor cell.
+    const roller = cat.get('roller-intake')!;
+    expect(canContain(hopper, undefined, roller, [0, 0, 0])).toBe(true);
+  });
+
+  it('still rejects a genuinely oversize part from a default hopper', () => {
+    // A plate resized larger than the interior on both horizontal axes cannot
+    // rest diagonally either, so it is still rejected (meters fit fails).
+    const plate = cat.get('plate-flat')!;
+    expect(canContain(hopper, undefined, plate, [0, 0, 0], [0.6, 0.6, 0.1])).toBe(false);
+    // A part taller than the interior height is rejected regardless of footprint.
+    expect(canContain(hopper, undefined, plate, [0, 0, 0], [0.1, 0.1, 0.6])).toBe(false);
+    // An origin cell dropped far outside the interior floor is still rejected.
+    expect(canContain(hopper, undefined, indexer, [100, 0, 0])).toBe(false);
+  });
+
   it('rejects an oversize child and illegal interior parts', () => {
     // Way outside the interior bounds.
     expect(canContain(hopper, undefined, indexer, [100, 0, 0])).toBe(false);
