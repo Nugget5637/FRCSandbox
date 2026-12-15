@@ -252,6 +252,15 @@ function buildPartMesh(part: PartDefinition, size?: [number, number, number]): T
         const floor = new THREE.Mesh(new THREE.BoxGeometry(x, y, t), mat);
         floor.position.z = -z / 2 + t / 2;
         group.add(floor);
+        // Extension cue: an extendable hopper telescopes a lip out past its +x
+        // base edge by its commanded `extend` amount. Draw it as a thin tray so
+        // the deployed reach is visible; a stowed hopper (extend 0) draws none.
+        const extend = part.props.extend ?? 0;
+        if (extend > 0) {
+          const lip = new THREE.Mesh(new THREE.BoxGeometry(extend, y, t), mat);
+          lip.position.set(x / 2 + extend / 2, 0, -z / 2 + t / 2);
+          group.add(lip);
+        }
       } else {
         const body = new THREE.Mesh(new THREE.BoxGeometry(x, y, z * 0.7), lambert(color));
         body.position.z = -z * 0.15;

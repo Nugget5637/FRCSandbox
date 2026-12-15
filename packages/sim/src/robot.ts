@@ -11,6 +11,22 @@ const nonNegativeNumber = z.number().nonnegative();
 
 export const RobotSpecSchema = z.object({
   frame: z.object({ length: positive, width: positive, height: positive }),
+  /**
+   * Perimeter of the robot including its bumpers, in meters: the frame
+   * perimeter grown by the bumper thickness on every side. Equal to the frame
+   * perimeter when the robot has no bumpers. The extension-limit rule measures a
+   * mechanism's reach PAST this perimeter. Optional so hand-written specs that
+   * predate bumpers still load; checkRobotRules falls back to the frame
+   * perimeter when it is absent.
+   */
+  bumperPerimeter: positive.optional(),
+  /**
+   * Farthest a mechanism extends horizontally past the frame, in meters (an
+   * extendable hopper's telescope, a placer reaching out at an angle). Checked
+   * against the pack's extension limit measured past the bumper perimeter.
+   * Optional and defaults to 0 (no extension) for specs that omit it.
+   */
+  maxExtension: nonNegativeNumber.optional(),
   mass: positive,
   maxSpeed: positive,
   maxAcceleration: positive,
@@ -94,7 +110,7 @@ export const IDLE_INPUT: RobotInput = Object.freeze({
 });
 
 export interface RuleViolation {
-  rule: 'maxFramePerimeter' | 'maxHeight' | 'maxMass';
+  rule: 'maxFramePerimeter' | 'maxHeight' | 'maxMass' | 'maxExtension';
   limit: number;
   actual: number;
 }
@@ -115,6 +131,14 @@ export function checkRobotRules(spec: RobotSpec, rules: GamePack['robotRules']):
   }
   if (spec.mass > rules.maxMass) {
     violations.push({ rule: 'maxMass', limit: rules.maxMass, actual: spec.mass });
+  }
+  // Extension limit: rules.maxExtension is the farthest a mechanism may reach
+  // PAST the ROBOT (bumper) perimeter. A pack always declares it (the schema
+  // requires it); it is compared against the spec's measured extension, which
+  // defaults to 0 when the spec omits it (no extendable mechanism).
+  const extension = spec.maxExtension ?? 0;
+  if (extension > rules.maxExtension) {
+    violations.push({ rule: 'maxExtension', limit: rules.maxExtension, actual: extension });
   }
   return violations;
 }

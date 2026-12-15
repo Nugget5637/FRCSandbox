@@ -3,9 +3,11 @@ import { CatalogError, loadCatalog, starterCatalog, STARTER_CATALOG } from './ca
 import {
   BlueprintError,
   CELL_SIZE,
+  DEFAULT_MAX_EXTENSION,
   canContain,
   compileBlueprint,
   connectedPlacementIndices,
+  hopperExtendedReach,
   hopperInterior,
   indexerFeedRate,
   isIllegalInteriorChild,
@@ -62,6 +64,17 @@ describe('parts catalog', () => {
     const plate = starterCatalog().get('plate-flat')!;
     expect(plate.shape.kind).toBe('plate');
     if (plate.shape.kind === 'plate') expect(plate.shape.bendAngle).toBe(0);
+  });
+
+  it('ships a bumpers part and an extendable hopper', () => {
+    const catalog = starterCatalog();
+    const bumpers = catalog.get('bumpers')!;
+    expect(bumpers.role).toBe('structure');
+    expect(bumpers.maxCount).toBe(1);
+    expect(bumpers.props.thickness).toBeGreaterThan(0);
+    const hopper = catalog.get('hopper')!;
+    expect(hopper.props.maxExtend).toBeGreaterThan(0);
+    expect(hopper.props.extend).toBeGreaterThanOrEqual(0);
   });
 });
 
@@ -699,5 +712,130 @@ describe('indexer feed-rate derivation', () => {
       { pieceSize },
     );
     expect(compiled.feedRate).toBeGreaterThan(0);
+  });
+});
+
+describe('extendable hopper', () => {
+  const cat = starterCatalog();
+
+  it('derives an extended reach from the hopper extend prop', () => {
+    const hopper = cat.get('hopper')!;
+    // The starter hopper ships extended (extend == maxExtend == 0.2 m).
+    expect(hopperExtendedReach(hopper)).toBeCloseTo(0.2, 6);
+    // A larger commanded extend is capped at maxExtend; a stowed hopper reaches 0.
+    expect(hopperExtendedReach({ ...hopper, props: { extend: 0.5, maxExtend: 0.2 } })).toBeCloseTo(
+      0.2,
+      6,
+    );
+    expect(hopperExtendedReach({ ...hopper, props: { extend: 0.1, maxExtend: 0.3 } })).toBeCloseTo(
+      0.1,
+      6,
+    );
+    expect(hopperExtendedReach({ ...hopper, props: {} })).toBe(0);
+  });
+
+  it('measures the extended reach into the compiled extension', () => {
+    const compiled = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Extender',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0] }, // adjacent to the module -> connected
+        ],
+        groups: [],
+      }),
+    );
+    expect(compiled.extension).toBeCloseTo(0.2, 6);
+    expect(compiled.spec.maxExtension).toBeCloseTo(0.2, 6);
+  });
+});
+
+describe('bumpers and the bumper perimeter', () => {
+  const cat = starterCatalog();
+
+  /** A one-module robot with an optional bumpers part attached to it. */
+  function compileWithBumpers(bumpers: boolean) {
+    const placements: Array<{ partId: string; cell: [number, number, number] }> = [
+      { partId: 'swerve-module', cell: [0, 0, 0] },
+    ];
+    if (bumpers) placements.push({ partId: 'bumpers', cell: [0, 0, 0] });
+    return compileBlueprint(
+      loadBlueprint({ formatVersion: 1, name: 'Bumpered', placements, groups: [] }),
+    );
+  }
+
+  it('derives the bumper perimeter from the chassis footprint plus bumper thickness', () => {
+    const bare = compileWithBumpers(false);
+    const bumpered = compileWithBumpers(true);
+    // Without bumpers the two perimeters are equal.
+    expect(bare.bumperThickness).toBe(0);
+    expect(bare.bumperPerimeter).toBeCloseTo(bare.framePerimeter, 6);
+    // The frame does not change (the bumpers icon box does not expand the bounds),
+    // but the bumper perimeter grows by 8 * thickness around the same frame.
+    const t = cat.get('bumpers')!.props.thickness!;
+    expect(bumpered.framePerimeter).toBeCloseTo(bare.framePerimeter, 6);
+    expect(bumpered.bumperThickness).toBeCloseTo(t, 6);
+    expect(bumpered.bumperPerimeter).toBeCloseTo(bumpered.framePerimeter + 8 * t, 6);
+  });
+
+  it('adds the bumper mass to the compiled mass', () => {
+    const bare = compileWithBumpers(false);
+    const bumpered = compileWithBumpers(true);
+    expect(bumpered.spec.mass).toBeCloseTo(bare.spec.mass + cat.get('bumpers')!.mass, 6);
+  });
+});
+
+describe('extension-limit validation', () => {
+  const cat = starterCatalog();
+
+  /** A legal drivebase plus the starter hopper, which telescopes 0.2 m out. */
+  function robotWithHopper() {
+    return loadBlueprint({
+      formatVersion: 1,
+      name: 'Reacher',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'hopper', cell: [0, 2, 0] },
+      ],
+      groups: [],
+    });
+  }
+
+  it('passes a within-limit extension and flags an over-limit one', () => {
+    const bp = robotWithHopper(); // the starter hopper reaches 0.2 m
+    // Within the limit (0.2 m <= 0.3 m): no extension error.
+    const ok = validateBlueprint(bp, cat, { maxExtension: 0.3 });
+    expect(ok.some((p) => /extends/.test(p.message))).toBe(false);
+    // Over a tight limit (0.2 m > 0.1 m): an error is surfaced.
+    const over = validateBlueprint(bp, cat, { maxExtension: 0.1 });
+    const flagged = over.find((p) => /extends/.test(p.message));
+    expect(flagged?.severity).toBe('error');
+  });
+
+  it('applies the default limit when no pack rules are supplied', () => {
+    // The starter arm points straight up (placeAngle 0), so its horizontal reach
+    // is 0 and it stays under the positive default cap with no rules argument.
+    const legal = loadBlueprint({
+      formatVersion: 1,
+      name: 'Upright',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'arm-gripper', cell: [0, 2, 0] },
+      ],
+      groups: [],
+    });
+    expect(DEFAULT_MAX_EXTENSION).toBeGreaterThan(0);
+    const problems = validateBlueprint(legal, cat);
+    expect(problems.some((p) => /extends/.test(p.message))).toBe(false);
+
+    // A placer angled fully out (placeAngle pi/2) reaches reachHeight meters
+    // horizontally, well past the default 0.3 m cap for a 1.2 m arm, and is
+    // flagged with no rules argument (the default limit applies).
+    const reachCat = starterCatalog();
+    const arm = reachCat.get('arm-gripper')!;
+    reachCat.set('arm-gripper', { ...arm, props: { ...arm.props, placeAngle: Math.PI / 2 } });
+    const problemsOut = validateBlueprint(legal, reachCat);
+    expect(problemsOut.some((p) => p.severity === 'error' && /extends/.test(p.message))).toBe(true);
   });
 });

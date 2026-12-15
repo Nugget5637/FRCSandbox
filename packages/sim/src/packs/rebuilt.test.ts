@@ -75,6 +75,19 @@ describe('REBUILT pack data', () => {
     expect(() => new Simulation({ pack, robots: [tooBig] })).toThrow(/maxFramePerimeter/);
     const overloaded = { ...tooBig, id: 'overloaded', spec: robotSpec(), preload: 9 };
     expect(() => new Simulation({ pack, robots: [overloaded] })).toThrow(/limit is 8/);
+    // The extension limit (12 in past the ROBOT/bumper perimeter) loads and is
+    // enforced: a mechanism reaching farther is rejected, one within is accepted.
+    expect(pack.robotRules.maxExtension).toBeCloseTo(0.3048, 4);
+    const base: RobotEntry = {
+      id: 'ext',
+      alliance: 'blue',
+      spec: robotSpec(),
+      start: tooBig.start,
+    };
+    const overExtended = { ...base, spec: robotSpec({ maxExtension: 0.4 }) };
+    expect(() => new Simulation({ pack, robots: [overExtended] })).toThrow(/maxExtension/);
+    const withinExtension = { ...base, spec: robotSpec({ maxExtension: 0.25 }) };
+    expect(() => new Simulation({ pack, robots: [withinExtension] })).not.toThrow();
   });
 });
 

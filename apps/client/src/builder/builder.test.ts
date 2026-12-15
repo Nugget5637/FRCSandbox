@@ -30,6 +30,18 @@ describe('BuilderScene', () => {
     expect(bp.placements[0]!.partId).toBe('swerve-module');
   });
 
+  it('renders a bumpers part and an extended hopper without error', () => {
+    const b = new BuilderScene(16 / 9);
+    // Both new parts build their meshes headlessly; a thrown error (bad mesh)
+    // would fail here. The extended hopper's extension lip is part of its group.
+    expect(b.tryPlaceCell('swerve-module', [0, 0, 0]).ok).toBe(true);
+    expect(b.tryPlaceCell('bumpers', [0, 0, 0]).ok).toBe(true);
+    expect(b.tryPlaceCell('hopper', [10, 10, 0]).ok).toBe(true);
+    const bp = b.toBlueprint('T');
+    expect(bp.placements.map((p) => p.partId)).toContain('bumpers');
+    expect(bp.placements.map((p) => p.partId)).toContain('hopper');
+  });
+
   it('auto-stacks a part onto whatever already sits under its footprint', () => {
     const b = new BuilderScene(16 / 9);
     // A hopper occupies many cells, so a second part at the same spot stacks on

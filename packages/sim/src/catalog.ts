@@ -194,10 +194,56 @@ export const STARTER_CATALOG: PartDefinition[] = [
     shape: { kind: 'box', size: [0.5, 0.5, 0.4] },
     mass: 1.5,
     currentDraw: 0,
-    // capacity in pieces; feed modifiers interpreted by the transport stage
-    props: { capacity: 20, feedRate: 3, agitation: 0, shapedFloor: 0 },
+    // capacity in pieces; feed modifiers interpreted by the transport stage.
+    //
+    // EXTEND is the actuation parameter: an extendable hopper telescopes a
+    // horizontal extension OUT past its base footprint, so it can reach pieces
+    // or a scoring area beyond the frame (like a deploying intake lip or a
+    // sliding tray). `maxExtend` (m) is how far it can telescope; `extend` (m)
+    // is the CURRENT commanded amount (0 = stowed, maxExtend = fully out). The
+    // base footprint is the hopper's own size; the extended edge reaches
+    // `extend` meters past that base edge (see hopperExtendedReach in
+    // blueprint.ts). The next round's control-binding layer DRIVES `extend`
+    // (hold-to-extend ramps it 0 -> maxExtend, release stows it back to 0); we
+    // only store the parameters here and keep the hopper hollow, resizable, and
+    // a container. Interior containment still works when the hopper is resized
+    // or extended, because contents reflow through the builder's
+    // reflowContainedChildren path. Defaults ship fully extended (extend ==
+    // maxExtend) so a placed hopper's reach is measurable and the
+    // extension-limit rule has something to check without a binding layer.
+    props: {
+      capacity: 20,
+      feedRate: 3,
+      agitation: 0,
+      shapedFloor: 0,
+      extend: 0.2,
+      maxExtend: 0.2,
+    },
     hollow: true,
     resizable: true,
+  },
+  // --- Bumpers ---
+  {
+    id: 'bumpers',
+    name: 'Bumpers',
+    role: 'structure',
+    // Bumpers are AUTO-DERIVED around the frame perimeter, not free-placed. In
+    // FRC a robot's bumpers wrap the full frame perimeter at a fixed height, so
+    // their position is a function of the chassis footprint rather than a
+    // separate thing the player positions. Modeling them as a single placeable
+    // part keeps the catalog simple: placing ONE bumpers part on the robot means
+    // "this robot is bumpered", and the engine derives the BUMPER PERIMETER from
+    // the compiled frame (frame perimeter plus bumper thickness on every side)
+    // instead of from where the part sits. `thickness` (m) is the bumper depth
+    // added to each side; the shape box is only a palette icon. The part adds
+    // mass like any other. See compileBlueprint for the bumper-perimeter math.
+    shape: { kind: 'box', size: [0.1, 0.1, 0.12] },
+    mass: 6.0,
+    currentDraw: 0,
+    props: { thickness: 0.0635 },
+    hollow: false,
+    maxCount: 1,
+    resizable: false,
   },
   {
     id: 'indexer',

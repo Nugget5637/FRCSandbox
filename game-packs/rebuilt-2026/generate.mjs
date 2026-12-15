@@ -406,7 +406,7 @@ const pack = {
   robotRules: {
     maxFramePerimeter: r(110 * IN), // Inspection Checklist: ROBOT PERIMETER <= 110 in
     maxHeight: r(30 * IN), // Inspection Checklist: starting height <= 30 in
-    maxExtension: r(12 * IN), // UNVERIFIED: see SOURCES.md
+    maxExtension: r(12 * IN), // Max reach past the ROBOT (bumper) PERIMETER. UNVERIFIED: see SOURCES.md
     maxMass: 52.16, // Inspection Checklist: <= 115 lb excluding BUMPERS and battery
   },
   mechanics: ['rebuilt-hub-shifts'],

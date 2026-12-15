@@ -121,6 +121,13 @@ describe('REEFSCAPE pack data', () => {
     expect(() => new Simulation({ pack, robots: [entry(heavy)] })).toThrow(/maxMass/);
     const twoCoral = robotSpec({ intake: { reach: 0.25, width: 0.6, capacity: 2, rate: 4 } });
     expect(() => new Simulation({ pack, robots: [entry(twoCoral, 2)] })).toThrow(/limit is 1/);
+    // R105: a mechanism may reach at most 1 ft 6 in (0.4572 m) past the ROBOT
+    // (bumper) PERIMETER. The rule loads and a mechanism over it is rejected.
+    expect(pack.robotRules.maxExtension).toBeCloseTo(18 * IN, 4);
+    const overExtended = robotSpec({ maxExtension: 0.6 });
+    expect(() => new Simulation({ pack, robots: [entry(overExtended)] })).toThrow(/maxExtension/);
+    const withinExtension = robotSpec({ maxExtension: 0.4 });
+    expect(() => new Simulation({ pack, robots: [entry(withinExtension)] })).not.toThrow();
   });
 });
 

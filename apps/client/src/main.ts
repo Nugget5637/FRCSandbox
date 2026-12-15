@@ -72,11 +72,18 @@ function specFromBlueprint(bp: Parameters<typeof loadBlueprint>[0]): RobotSpec {
     width *= k;
   }
   height = Math.min(height, r.maxHeight);
-  return {
+  // Clamp a mechanism's extension to the pack's past-bumper-perimeter limit so a
+  // player's over-extended creation is still legal to drive. Built conditionally
+  // so maxExtension is never assigned undefined (exactOptionalPropertyTypes).
+  const clamped: RobotSpec = {
     ...spec,
     frame: { length, width, height },
     mass: Math.min(spec.mass, r.maxMass),
   };
+  if (spec.maxExtension !== undefined) {
+    clamped.maxExtension = Math.min(spec.maxExtension, r.maxExtension);
+  }
+  return clamped;
 }
 
 /** Preload clamped to the robot's capacity, so the sim never rejects it. */
@@ -142,7 +149,11 @@ builderUI.hide();
 /** Recomputes stats, the robot-check panel, and the resize panel from the build. */
 function refreshBuilder(): void {
   builderUI.update(computeStats(builder.toBlueprintSafe(), builderCatalog, compileOptions));
-  builderUI.setProblems(validateBlueprint(builder.toBlueprint('My robot'), builderCatalog));
+  builderUI.setProblems(
+    validateBlueprint(builder.toBlueprint('My robot'), builderCatalog, {
+      maxExtension: pack.robotRules.maxExtension,
+    }),
+  );
   // Show the resize panel only when the last placed part is resizable.
   const last = builder.lastPlaced;
   const size =

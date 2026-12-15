@@ -34,7 +34,7 @@ Examples:
 | `humanPlayerStations`   | Human players who feed pieces onto the field (below). Optional.                                           |
 | `match.periods`         | Ordered match periods: `{ "id": "auto", "durationSeconds": 20 }`.                                         |
 | `scoring`               | Scoring rules (below).                                                                                    |
-| `robotRules`            | `maxFramePerimeter`, `maxHeight`, `maxExtension`, `maxMass`.                                              |
+| `robotRules`            | Robot legality limits: `maxFramePerimeter`, `maxHeight`, `maxExtension`, `maxMass` (below).               |
 | `mechanics`             | Engine mechanic modules this season needs (below). Defaults to `[]`.                                      |
 
 ## Field
@@ -240,6 +240,35 @@ Some seasons have mechanics data cannot express. Those are reviewed engine code 
 | Mechanic             | Season | What it does                                                                                                                    |
 | -------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | `rebuilt-hub-shifts` | 2026   | Hubs alternate active and inactive during alliance shifts, based on which alliance scored more fuel in AUTO (manual Table 6-3). |
+
+## Robot rules
+
+`robotRules` sets the legality limits a season enforces on a robot. The engine checks a compiled robot against them before a match (`checkRobotRules`), and the bot creator shows the same limits as it builds.
+
+```json
+"robotRules": {
+  "maxFramePerimeter": 2.794,
+  "maxHeight": 0.762,
+  "maxExtension": 0.3048,
+  "maxMass": 52.16
+}
+```
+
+| Field               | Meaning                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `maxFramePerimeter` | Largest allowed frame perimeter in meters, `2 * (length + width)` of the robot's bounding box.                                                   |
+| `maxHeight`         | Tallest allowed robot in meters, in its starting configuration.                                                                                  |
+| `maxExtension`      | Farthest a mechanism may reach **past the BUMPER PERIMETER**, in meters (see below). All values are SI; 0.3048 m is 1 ft, 0.4572 m is 1 ft 6 in. |
+| `maxMass`           | Heaviest allowed robot in kilograms, excluding bumpers and battery where the season says so.                                                     |
+
+### The frame perimeter and the bumper perimeter
+
+- The **frame perimeter** is the robot bounding box perimeter, `2 * (length + width)`.
+- The **bumper perimeter** is the frame perimeter grown by the bumper thickness on every side: bumpers wrap the frame, so each of length and width gains two thicknesses, adding `8 * thickness` to the perimeter. A robot with no bumpers part has a bumper perimeter equal to its frame perimeter. The compiled robot carries this as `spec.bumperPerimeter`.
+
+### The extension limit
+
+`maxExtension` is the farthest an extendable mechanism may reach **past the bumper perimeter**, matching the FRC rule it comes from (REEFSCAPE R105: at most 1 ft 6 in beyond the ROBOT PERIMETER; REBUILT: 12 in). The compiled robot measures its own worst-case extension (`spec.maxExtension`): an extendable hopper's telescope (its `extend` amount past the base footprint) and a placer reaching out at an angle (`reachHeight * sin(placeAngle)`). The engine rejects a robot whose measured extension exceeds `maxExtension`, and the bot creator surfaces the same problem while building. When a pack's rules are not available to the builder, it falls back to `DEFAULT_MAX_EXTENSION` (0.3048 m) so an unbounded extension is never silently allowed.
 
 ## Validation
 

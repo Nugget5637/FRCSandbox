@@ -117,6 +117,26 @@ Reasoning (the physics the formula encodes):
 
 `compileBlueprint` supplies the sizes: the piece diameter is the smallest piece bounding diameter across the active pack's `pieceTypes` (falling back to `DEFAULT_PIECE_DIAMETER = 0.12 m` when no pack is available), and the hopper size is the interior of the hopper the indexer sits in (via `parentIndex`) or the indexer's own smaller horizontal side when standalone. The derived rate flows into the compiled result and the builder's FEED RATE stat bar instead of the static `props.feedRate`, which stays as the fallback for a transport part without a spinner parameter.
 
+## New Level-1 parts and the extension-limit rule
+
+These parts are data in the catalog, and their moves are timed state machines, not rigid-body mechanism sims. The actuation parameters are structured so the next round's control-binding layer drops onto them without an engine change; this round only stores and reads them.
+
+### Elevator (pick-and-place)
+
+A pick-and-place elevator carries an attached piece straight up to a setpoint and releases it there, so it reuses the existing `placer` role rather than a one-off role. Its props are the actuation the binding layer will drive (hold-to-raise or toggle-to-setpoint): `baseHeight` is the carriage rest height, `reachHeight` is the top of travel, `travelTime` is the seconds to traverse base to reach (its speed), and `placeAngle` is the release orientation. `compileBlueprint` populates an optional `spec.elevator` block from the tallest-reaching elevator, and the move is a Level-1 timed vertical carry in `simulation.ts` (no physical carriage body), commanded through the optional `RobotInput.elevator` target.
+
+### Extendable hopper
+
+The hollow hopper (still resizable and a container) is also extendable: it telescopes a horizontal extension out past its base footprint. `maxExtend` (m) is how far it can telescope and `extend` (m) is the current commanded amount (0 stowed, `maxExtend` fully out); the binding layer will drive `extend` from hold to extend next round. `hopperExtendedReach(part)` returns how far the extended edge reaches past the base footprint, which feeds the extension-limit check. Interior containment still works when the hopper is resized or extended: contents reflow through the builder's `reflowContainedChildren` path, kept or dropped by whether they still fit.
+
+### Bumpers and the bumper perimeter
+
+Bumpers are auto-derived around the frame perimeter from the chassis footprint, not free-placed, because in FRC bumpers wrap the full frame perimeter; placing the one `bumpers` part means "this robot is bumpered", and the engine derives the bumper perimeter from the compiled frame rather than from where the part sits. The **frame perimeter** is `2 * (length + width)` of the bounding box; the **bumper perimeter** is the frame perimeter grown by the bumper thickness on every side (`+ 8 * thickness`). Bumpers add mass like any other part. `compileBlueprint` exposes `framePerimeter`, `bumperPerimeter`, and `bumperThickness`, and `spec.bumperPerimeter` carries the bumper perimeter on the compiled robot.
+
+### Extension-limit rule (per pack)
+
+Each game pack declares, in `robotRules.maxExtension`, the farthest a mechanism may reach past the bumper perimeter (REBUILT 12 in, REEFSCAPE 1 ft 6 in, matching R105). The compiled robot measures its own worst-case extension (`spec.maxExtension`) from the extendable hopper's telescope and any placer reaching out at an angle (`reachHeight * sin(placeAngle)`). `checkRobotRules` rejects a robot over the limit, and `validateBlueprint` surfaces the same problem in the robot-check panel; the builder threads the active pack's `maxExtension` to it, falling back to `DEFAULT_MAX_EXTENSION` (0.3048 m) when no pack rules are supplied. See [docs/PACK_FORMAT.md](PACK_FORMAT.md) for the field semantics.
+
 ## Coordination
 
 - Heavily rewrites `apps/client/` and the robot model in `packages/sim/`. Whoever builds this owns the client and robot/engine code until it merges. Safe in parallel: CAD pipeline (M7, `tools/cad/`), manual assist (M8, `tools/manual-assist/`), part-data authoring.

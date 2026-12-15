@@ -64,9 +64,11 @@ export {
   HOPPER_WALL_FRACTION,
   RobotBlueprintSchema,
   DEFAULT_PIECE_DIAMETER,
+  DEFAULT_MAX_EXTENSION,
   canContain,
   compileBlueprint,
   connectedPlacementIndices,
+  hopperExtendedReach,
   hopperInterior,
   indexerFeedRate,
   isIllegalInteriorChild,
@@ -81,6 +83,7 @@ export {
   type Placement,
   type RobotBlueprint,
   type RobotGroup,
+  type ValidationRules,
 } from './blueprint';
 export { STAT_MAX, computeStats, type RobotStats } from './stats';
 export {

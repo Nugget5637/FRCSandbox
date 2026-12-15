@@ -90,14 +90,29 @@ export interface BlueprintProblem {
 }
 
 /**
+ * Active pack rules the builder passes to validateBlueprint so it can check a
+ * creation against the game's limits. Only the fields the validator reads are
+ * listed; a GamePack's robotRules satisfies this shape. Optional so the existing
+ * two-argument callers and tests keep working; when omitted, the extension-limit
+ * check falls back to DEFAULT_MAX_EXTENSION.
+ */
+export interface ValidationRules {
+  /** Max distance (m) a mechanism may extend past the ROBOT (bumper) perimeter. */
+  maxExtension: number;
+}
+
+/**
  * Checks a blueprint for problems to show the player, without throwing. Errors
  * block driving; warnings are advisory. Covers: no drivetrain, per-part count
- * limits (e.g. at most four swerve modules), and parts not connected to the
- * robot body.
+ * limits (e.g. at most four swerve modules), parts not connected to the robot
+ * body, and (when `rules` is supplied, or against DEFAULT_MAX_EXTENSION when it
+ * is not) a mechanism extending farther past the bumper perimeter than the pack
+ * allows.
  */
 export function validateBlueprint(
   blueprint: RobotBlueprint,
   catalog: Map<string, PartDefinition>,
+  rules?: ValidationRules,
 ): BlueprintProblem[] {
   const problems: BlueprintProblem[] = [];
 
@@ -187,6 +202,24 @@ export function validateBlueprint(
         severity: 'warning',
         message: `${floating} part${floating > 1 ? 's are' : ' is'} not attached to the robot and won't count.`,
       });
+    }
+
+    // Extension-limit check: how far the robot's extendable mechanisms reach past
+    // the bumper perimeter, against the pack's limit (or the default when no pack
+    // rules are supplied). Compiling needs a drivetrain, so this runs only once
+    // one is present; a stray compile error (an unknown part) is left to the
+    // other checks and does not crash the panel.
+    const limit = rules?.maxExtension ?? DEFAULT_MAX_EXTENSION;
+    try {
+      const { extension } = compileBlueprint(blueprint, catalog);
+      if (extension > limit) {
+        problems.push({
+          severity: 'error',
+          message: `A mechanism extends ${extension.toFixed(2)} m past the robot, over the ${limit.toFixed(2)} m limit.`,
+        });
+      }
+    } catch {
+      // Ignore: a compile failure here is reported by the checks above.
     }
   }
 
@@ -523,6 +556,30 @@ export function smallestPieceDiameter(
   return smallest;
 }
 
+/**
+ * How far an extendable hopper's extended edge reaches PAST its base footprint,
+ * in meters. The hopper telescopes a horizontal extension out by its commanded
+ * `extend` amount (clamped to `maxExtend`); the reach is that commanded amount.
+ * A non-extendable or stowed hopper reaches 0. Pure and testable: it reads only
+ * the part's extend props, so a test can assert that a given extend yields a
+ * matching reach. Resizing the hopper does not change the reach, because the
+ * extension is measured from the (resized) base edge outward by `extend`.
+ */
+export function hopperExtendedReach(part: PartDefinition): number {
+  const extend = part.props.extend;
+  if (extend === undefined) return 0;
+  const maxExtend = part.props.maxExtend ?? extend;
+  return Math.max(0, Math.min(extend, maxExtend));
+}
+
+/**
+ * Default extension limit (m) past the bumper perimeter, applied when a pack's
+ * robotRules does not declare one. Roughly 1 ft, matching the tighter of the
+ * shipped seasons (REBUILT's 12 in), so a pack that omits the rule still gets a
+ * sane cap instead of unlimited extension.
+ */
+export const DEFAULT_MAX_EXTENSION = 0.3048;
+
 /** Inputs to the indexer feed-rate derivation; all sizes in meters. */
 export interface IndexerFeedInput {
   /** Radius of the center spinning element (m). */
@@ -612,7 +669,20 @@ export function compileBlueprint(
   blueprint: RobotBlueprint,
   catalog: Map<string, PartDefinition> = starterCatalog(),
   options: CompileOptions = {},
-): { spec: RobotSpec; totalCurrent: number; roles: Set<PartRole>; feedRate: number } {
+): {
+  spec: RobotSpec;
+  totalCurrent: number;
+  roles: Set<PartRole>;
+  feedRate: number;
+  /** Frame bounding-box perimeter, 2*(length+width), in meters. */
+  framePerimeter: number;
+  /** Frame perimeter grown by bumper thickness on every side, in meters. */
+  bumperPerimeter: number;
+  /** Bumper thickness added per side (0 when no bumpers part), in meters. */
+  bumperThickness: number;
+  /** Farthest a mechanism extends horizontally past the frame, in meters. */
+  extension: number;
+} {
   const bounds: Bounds = {
     min: [Infinity, Infinity, Infinity],
     max: [-Infinity, -Infinity, -Infinity],
@@ -630,6 +700,10 @@ export function compileBlueprint(
   let shooter: PartDefinition | undefined;
   // The best (tallest-reaching) elevator placer, used to derive spec.elevator.
   let elevator: PartDefinition | undefined;
+  // Half the bumper thickness added to the frame per side (0 when no bumpers
+  // part is on the robot); the farthest a hopper's extension telescopes out.
+  let bumperThickness = 0;
+  let maxHopperReach = 0;
 
   const pieceSize = options.pieceSize ?? DEFAULT_PIECE_DIAMETER;
 
@@ -644,6 +718,19 @@ export function compileBlueprint(
     mass += placementMass(part, placement.size);
     totalCurrent += part.currentDraw;
 
+    // Bumpers (a structure part) wrap the whole frame, so they widen the robot
+    // by their thickness on every side. The single bumpers part on the robot
+    // sets the bumper thickness; its shape box is only a palette icon and does
+    // not expand the bounding box (skipped below).
+    if (part.id === 'bumpers') {
+      bumperThickness = Math.max(bumperThickness, part.props.thickness ?? 0);
+    }
+    // An extendable hopper telescopes an extension out past its base footprint;
+    // keep the farthest reach for the extension-limit check.
+    if (part.hollow) {
+      maxHopperReach = Math.max(maxHopperReach, hopperExtendedReach(part));
+    }
+
     const base = partFootprint(part);
     const [fx, fy, fz] = partFootprint(part, placement.size);
     // A resized hopper's capacity scales with its volume relative to the base.
@@ -651,7 +738,10 @@ export function compileBlueprint(
     const sizeScale = placement.size && part.resizable ? (fx * fy * fz) / baseVol : 1;
     // Contained parts live inside their hopper, so they do not expand the robot's
     // outer bounding box; the hopper itself already contributes those bounds.
-    if (placement.parentIndex === undefined) {
+    // The bumpers part is a derived wrapper (its icon box is not a real body),
+    // so it does not contribute bounds either; it widens the frame via the
+    // bumper perimeter instead.
+    if (placement.parentIndex === undefined && part.id !== 'bumpers') {
       const [cx, cy, cz] = placement.cell;
       const originX = cx * CELL_SIZE;
       const originY = cy * CELL_SIZE;
@@ -707,7 +797,7 @@ export function compileBlueprint(
           shooter = part;
         }
         break;
-      case 'placer':
+      case 'placer': {
         // A placer that carries a piece up a travel time is an elevator: it
         // declares a travelTime prop. Keep the one that reaches highest. Other
         // placers (e.g. the arm gripper) have no travelTime and feed only the
@@ -717,7 +807,15 @@ export function compileBlueprint(
             elevator = part;
           }
         }
+        // A placer reaching out at an angle extends HORIZONTALLY past the frame
+        // by reachHeight * sin(placeAngle): placeAngle 0 points straight up (no
+        // horizontal extension), pi/2 reaches straight out. This feeds the
+        // extension-limit check alongside the hopper telescope.
+        const reachHeight = part.props.reachHeight ?? 0;
+        const placeAngle = part.props.placeAngle ?? 0;
+        maxHopperReach = Math.max(maxHopperReach, Math.abs(reachHeight * Math.sin(placeAngle)));
         break;
+      }
     }
   });
 
@@ -729,8 +827,19 @@ export function compileBlueprint(
   const width = Math.max(0.3, bounds.max[1] - bounds.min[1]);
   const height = Math.max(0.1, bounds.max[2] - bounds.min[2]);
 
+  // FRAME PERIMETER is the compiled bounding box perimeter, 2*(length+width).
+  // BUMPER PERIMETER is the frame perimeter grown by the bumper thickness on
+  // every side: bumpers wrap the frame, so each of length and width gains two
+  // thicknesses, adding 2*(2*thickness) = 8*thickness to the perimeter. With no
+  // bumpers part the two perimeters are equal. Exposed so the extension-limit
+  // rule measures a mechanism's reach PAST the bumper perimeter.
+  const framePerimeter = 2 * (length + width);
+  const bumperPerimeter = 2 * (length + 2 * bumperThickness + (width + 2 * bumperThickness));
+
   const spec: RobotSpec = {
     frame: { length, width, height },
+    bumperPerimeter,
+    maxExtension: maxHopperReach,
     mass,
     maxSpeed: maxSpeed || 4,
     maxAcceleration: 22,
@@ -762,5 +871,14 @@ export function compileBlueprint(
     spec.elevator = { baseHeight, reachHeight, travelTime };
   }
 
-  return { spec, totalCurrent, roles, feedRate };
+  return {
+    spec,
+    totalCurrent,
+    roles,
+    feedRate,
+    framePerimeter,
+    bumperPerimeter,
+    bumperThickness,
+    extension: maxHopperReach,
+  };
 }
