@@ -135,6 +135,16 @@ export function validateBlueprint(
       });
       return;
     }
+    // Separate the policy rule (illegal role/kind) from the sizing rule so the
+    // message is accurate: a shooter/drivetrain/nested hopper is "not allowed
+    // inside", not "does not fit".
+    if (isIllegalInteriorChild(child)) {
+      problems.push({
+        severity: 'error',
+        message: `${child.name} is not allowed inside ${parent.name}.`,
+      });
+      return;
+    }
     if (!canContain(parent, parentPlacement.size, child, placement.cell, placement.size)) {
       problems.push({
         severity: 'error',
@@ -350,8 +360,13 @@ function boxesOverlap(
   );
 }
 
-/** A role or kind of part that may NOT be placed inside a hopper. */
-function isIllegalInteriorChild(child: PartDefinition): boolean {
+/**
+ * A role or kind of part that may NOT be placed inside a hopper, regardless of
+ * whether it would physically fit: a drivetrain, a shooter, or another hollow
+ * part (no nesting hoppers). Exported so validation can report a role/policy
+ * violation distinctly from a sizing failure.
+ */
+export function isIllegalInteriorChild(child: PartDefinition): boolean {
   return child.role === 'drivetrain' || child.role === 'shooter' || child.hollow;
 }
 

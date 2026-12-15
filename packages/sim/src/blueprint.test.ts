@@ -7,6 +7,7 @@ import {
   compileBlueprint,
   connectedPlacementIndices,
   hopperInterior,
+  isIllegalInteriorChild,
   loadBlueprint,
   validateBlueprint,
 } from './blueprint';
@@ -308,7 +309,10 @@ describe('hopper containment', () => {
       ],
       groups: [],
     });
-    expect(validateBlueprint(illegal, cat).some((p) => /does not fit/.test(p.message))).toBe(true);
+    // An illegal-by-role child reports a policy violation, not a sizing one.
+    const illegalProblems = validateBlueprint(illegal, cat);
+    expect(illegalProblems.some((p) => /not allowed inside/.test(p.message))).toBe(true);
+    expect(illegalProblems.some((p) => /does not fit/.test(p.message))).toBe(false);
 
     const notHollow = loadBlueprint({
       formatVersion: 1,
@@ -320,6 +324,13 @@ describe('hopper containment', () => {
       groups: [],
     });
     expect(validateBlueprint(notHollow, cat).some((p) => /hollow/.test(p.message))).toBe(true);
+  });
+
+  it('classifies illegal interior roles distinctly from a sizing failure', () => {
+    expect(isIllegalInteriorChild(shooter)).toBe(true);
+    expect(isIllegalInteriorChild(swerve)).toBe(true);
+    expect(isIllegalInteriorChild(hopper)).toBe(true); // another hollow part
+    expect(isIllegalInteriorChild(indexer)).toBe(false);
   });
 
   it('flags two interior siblings that overlap', () => {

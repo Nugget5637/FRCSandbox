@@ -692,20 +692,65 @@ export class BuilderScene {
 
   /** Resizes the last placed part (if resizable) to the given size in meters. */
   resizeLast(size: [number, number, number]): boolean {
-    const last = this.lastPlaced;
-    if (!last) return false;
-    const part = this.catalog.get(last.partId);
+    if (this.placed.length === 0) return false;
+    return this.resizePlacement(this.placed.length - 1, size);
+  }
+
+  /**
+   * Resizes the placement at `index` (if resizable) to the given size in meters.
+   * When the resized part is a hollow hopper, its contained children are
+   * reflowed: repositioned for the new interior, or dropped if they no longer
+   * fit (so contents are never left detached from the hopper).
+   */
+  resizePlacement(index: number, size: [number, number, number]): boolean {
+    const view = this.placed[index];
+    if (!view) return false;
+    const part = this.catalog.get(view.partId);
     if (!part?.resizable) return false;
-    last.size = size;
-    this.scene.remove(last.mesh);
-    last.mesh = buildPartMesh(part, size);
-    last.mesh.position.set(
-      last.cell[0] * CELL_SIZE,
-      last.cell[1] * CELL_SIZE,
-      this.dropZ(part, last.cell, size),
+    view.size = size;
+    this.scene.remove(view.mesh);
+    view.mesh = buildPartMesh(part, size);
+    view.mesh.position.set(
+      view.cell[0] * CELL_SIZE,
+      view.cell[1] * CELL_SIZE,
+      this.dropZ(part, view.cell, size),
     );
-    this.scene.add(last.mesh);
+    this.scene.add(view.mesh);
+    if (part.hollow) this.reflowContainedChildren(index, view, part);
     return true;
+  }
+
+  /**
+   * Repositions a hopper's contained children after its interior changed, and
+   * removes any whose local footprint no longer fits the new interior. Chosen
+   * behavior: keep-if-fits, drop-if-not, so contents never float outside.
+   */
+  private reflowContainedChildren(
+    hopperIndex: number,
+    hopper: PlacedPartView,
+    hopperPart: PartDefinition,
+  ): void {
+    // Iterate over a snapshot so splicing out dropped children is safe.
+    for (const childView of [...this.placed]) {
+      if (childView.parentIndex !== hopperIndex) continue;
+      const childPart = this.catalog.get(childView.partId);
+      if (!childPart) continue;
+      if (canContain(hopperPart, hopper.size, childPart, childView.cell, childView.size)) {
+        childView.mesh.position.copy(
+          this.containedWorldPosition(
+            hopper,
+            hopperPart,
+            childPart,
+            childView.cell,
+            childView.size,
+          ),
+        );
+      } else {
+        this.scene.remove(childView.mesh);
+        const at = this.placed.indexOf(childView);
+        if (at >= 0) this.placed.splice(at, 1);
+      }
+    }
   }
 
   /** Base size (meters) of a part, for seeding the resize controls. */
@@ -716,8 +761,28 @@ export class BuilderScene {
 
   /** Removes the most recently placed part. */
   undo(): void {
+    if (this.placed.length === 0) return;
+    const removedIndex = this.placed.length - 1;
     const last = this.placed.pop();
-    if (last) this.scene.remove(last.mesh);
+    if (!last) return;
+    this.scene.remove(last.mesh);
+    // Containment guard: if the removed part was (or held) an open container,
+    // or if removing it strands any child that still points at it, keep the
+    // placed list and activeContainer consistent. Contents are placed after
+    // their hopper (higher index), so a cascade is only a safety net.
+    if (this.activeContainer === removedIndex) {
+      this.activeContainer = null;
+    }
+    const orphans = this.placed.filter((p) => p.parentIndex === removedIndex);
+    for (const orphan of orphans) {
+      this.scene.remove(orphan.mesh);
+      const at = this.placed.indexOf(orphan);
+      if (at >= 0) this.placed.splice(at, 1);
+    }
+    // After any removal, a stale activeContainer index may no longer be valid.
+    if (this.activeContainer !== null && this.activeContainer >= this.placed.length) {
+      this.activeContainer = null;
+    }
   }
 
   clear(): void {
@@ -729,17 +794,28 @@ export class BuilderScene {
   loadBlueprint(blueprint: RobotBlueprint): void {
     this.clear();
     this.activeContainer = null;
-    // Keep index parity with the blueprint so parentIndex stays valid. Push a
-    // null slot for any part the catalog doesn't know, so later indices align.
+    // A parentIndex points at a position in blueprint.placements[]. We skip any
+    // part the catalog doesn't know, which shifts the placed[] indices, so
+    // remap each original index to its new placed[] slot (or -1 when skipped)
+    // and resolve parentIndex through that map. This keeps a contained part
+    // pointing at its real parent even when an unknown part precedes it.
+    const remap: number[] = new Array(blueprint.placements.length).fill(-1);
+    let nextSlot = 0;
+    blueprint.placements.forEach((placement, originalIndex) => {
+      if (this.catalog.get(placement.partId)) remap[originalIndex] = nextSlot++;
+    });
     blueprint.placements.forEach((placement) => {
       const part = this.catalog.get(placement.partId);
       if (!part) return;
       const size = placement.size as [number, number, number] | undefined;
       const cell = placement.cell;
       const mesh = buildPartMesh(part, size);
-      if (placement.parentIndex !== undefined) {
-        // Contained: position inside the parent hopper (which precedes it).
-        const parent = this.placed[placement.parentIndex];
+      // Remap the stored parentIndex (an original-placements index) to the new
+      // placed[] index; -1 means the parent was skipped (unknown part).
+      const mappedParent =
+        placement.parentIndex !== undefined ? (remap[placement.parentIndex] ?? -1) : -1;
+      if (placement.parentIndex !== undefined && mappedParent >= 0) {
+        const parent = this.placed[mappedParent];
         const parentPart = parent ? this.catalog.get(parent.partId) : undefined;
         if (parent && parentPart) {
           mesh.position.copy(this.containedWorldPosition(parent, parentPart, part, cell, size));
@@ -758,7 +834,9 @@ export class BuilderScene {
       };
       if (placement.group) view.group = placement.group;
       if (size) view.size = size;
-      if (placement.parentIndex !== undefined) view.parentIndex = placement.parentIndex;
+      if (placement.parentIndex !== undefined && mappedParent >= 0) {
+        view.parentIndex = mappedParent;
+      }
       this.placed.push(view);
     });
   }

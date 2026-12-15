@@ -67,6 +67,7 @@ export {
   compileBlueprint,
   connectedPlacementIndices,
   hopperInterior,
+  isIllegalInteriorChild,
   loadBlueprint,
   validateBlueprint,
   type BlueprintProblem,

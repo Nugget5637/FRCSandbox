@@ -266,6 +266,61 @@ describe('BuilderScene', () => {
     expect(indexer.cell).toEqual([1, 0, 0]);
   });
 
+  it('clears the active container when undo removes that hopper', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // index 0
+    expect(b.enterContainer(0)).toBe(true);
+    expect(b.activeContainerIndex).toBe(0);
+    b.undo(); // removes the open hopper
+    expect(b.partCount).toBe(0);
+    expect(b.activeContainerIndex).toBeNull();
+  });
+
+  it('preserves parentIndex through loadBlueprint even when an unknown part precedes the parent', () => {
+    // Hand-craft a blueprint whose first placement is a catalog-unknown part.
+    // Without index remapping, dropping it would shift the hopper/indexer down
+    // and point parentIndex at the wrong slot.
+    const bp = {
+      formatVersion: 1 as const,
+      name: 'WithUnknown',
+      placements: [
+        { partId: 'does-not-exist', cell: [5, 5, 0] as [number, number, number], orientation: 0 },
+        { partId: 'hopper', cell: [0, 0, 0] as [number, number, number], orientation: 0 },
+        {
+          partId: 'indexer',
+          cell: [0, 0, 0] as [number, number, number],
+          orientation: 0,
+          parentIndex: 1, // points at the hopper in the ORIGINAL placements array
+        },
+      ],
+      groups: [],
+    };
+    const b = new BuilderScene(16 / 9);
+    b.loadBlueprint(bp);
+    // The unknown part is dropped, leaving hopper (slot 0) + indexer (slot 1).
+    expect(b.partCount).toBe(2);
+    const out = b.toBlueprint('Out');
+    const indexer = out.placements.find((p) => p.partId === 'indexer')!;
+    // parentIndex now resolves to the hopper's NEW slot (0), not the stale 1.
+    expect(indexer.parentIndex).toBe(0);
+    expect(out.placements[indexer.parentIndex!]!.partId).toBe('hopper');
+  });
+
+  it('repositions or drops a resized hopper contents instead of leaving them detached', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // index 0, the resize target (lastPlaced)
+    expect(b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok).toBe(true);
+    const before = b.partCount;
+    expect(before).toBe(2);
+    // Grow the hopper: the indexer still fits and is repositioned (kept).
+    expect(b.resizePlacement(0, [0.8, 0.8, 0.6])).toBe(true);
+    expect(b.partCount).toBe(2);
+    // Shrink the hopper to a tiny interior: the indexer no longer fits and is
+    // dropped rather than left floating outside the new interior.
+    expect(b.resizePlacement(0, [0.06, 0.06, 0.06])).toBe(true);
+    expect(b.partCount).toBe(1);
+  });
+
   it('a resized part occupies a footprint sized to the override', () => {
     const b = new BuilderScene(16 / 9);
     // A big resized plate under the next drop should raise the stack higher than
