@@ -899,4 +899,113 @@ describe('BuilderScene', () => {
     b.undo();
     expect(b.lastPlaced!.size).toBeUndefined();
   });
+
+  // --- Item #2: interior placement routes into an open hopper's floor ---
+
+  it('places a roller intake inside a hopper, landing on the interior floor', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // index 0
+    expect(b.enterContainer(0)).toBe(true);
+    const res = b.tryPlaceInside(0, 'roller-intake', [0, 0, 0]);
+    expect(res.ok).toBe(true);
+    expect(b.partCount).toBe(2);
+    const roller = b.lastPlaced!;
+    expect(roller.parentIndex).toBe(0);
+    // The roller rests near the interior floor (0.04 m wall + 0.03 m radius),
+    // well below the hopper top surface at ~0.4 m, so it sits INSIDE the hopper.
+    const hopperTopZ = 0.4;
+    expect(roller.mesh.position.z).toBeLessThan(hopperTopZ);
+    expect(roller.mesh.position.z).toBeCloseTo(0.04 + 0.03, 2);
+  });
+
+  it('places an indexer inside a hopper, landing on the interior floor', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // index 0
+    expect(b.enterContainer(0)).toBe(true);
+    const res = b.tryPlaceInside(0, 'indexer', [0, 0, 0]);
+    expect(res.ok).toBe(true);
+    const indexer = b.lastPlaced!;
+    expect(indexer.parentIndex).toBe(0);
+    // 0.1 m-tall indexer on the interior floor: 0.04 m wall + 0.05 m half-height.
+    const hopperTopZ = 0.4;
+    expect(indexer.mesh.position.z).toBeLessThan(hopperTopZ);
+    expect(indexer.mesh.position.z).toBeCloseTo(0.04 + 0.05, 2);
+  });
+
+  it('routes a selected interior-legal part onto the hopper floor via the cursor', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('hopper');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0 at the picked cell
+    const hopperTopZ = b.lastPlaced!.mesh.position.z + 0.2; // ~top of the 0.4 m hopper
+    // Select an interior-legal part WITHOUT first entering the hopper: the cursor
+    // over the hopper must route the drop into its interior, not stack on top.
+    for (const id of ['roller-intake', 'indexer'] as const) {
+      b.selectPart(id);
+      expect(b.selectedContainerTarget(CENTER)).toBe(0);
+      const res = b.tryPlaceInsideCursor(CENTER);
+      expect(res.ok).toBe(true);
+      // The container is now open and the part landed inside (parentIndex 0).
+      expect(b.activeContainerIndex).toBe(0);
+      const child = b.lastPlaced!;
+      expect(child.partId).toBe(id);
+      expect(child.parentIndex).toBe(0);
+      expect(child.mesh.position.z).toBeLessThan(hopperTopZ);
+    }
+  });
+
+  // --- Item #3: the pick follows the cursor under a rotated camera ---
+
+  it('picks the placed part under the cursor after a large camera orbit', () => {
+    const b = new BuilderScene(16 / 9);
+    // A tall part so a z=0-plane probe would land on the cell BEHIND it once the
+    // view is rotated; the camera-ray pick must still land on the part itself.
+    b.tryPlaceCell('arm-gripper', [0, 0, 0]); // index 0, 0.6 m tall
+    const cell = b.lastPlaced!.cell;
+    // Orbit the camera by a large angle, then project the part's center to NDC
+    // and confirm the pick resolves to the part's own x/y cell at that cursor.
+    b.orbitBy(Math.PI / 2, 0);
+    b.camera.updateMatrixWorld();
+    const ndc2 = b.placedCenter(0)!.project(b.camera);
+    const picked = b.pickCell(new THREE.Vector2(ndc2.x, ndc2.y));
+    expect(picked).not.toBeNull();
+    expect(picked![0]).toBe(cell[0]);
+    expect(picked![1]).toBe(cell[1]);
+  });
+
+  it('picks the correct stacked part under a rotated camera', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('hopper');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0
+    b.selectPart('indexer');
+    expect(b.placeAt(CENTER)).toBe(true); // index 1, stacked on the hopper
+    b.orbitBy(Math.PI / 2, 0.1);
+    b.camera.updateMatrixWorld();
+    // The cursor over the stack's footprint still returns the top-most part.
+    const ndc2 = b.placedCenter(0)!.project(b.camera);
+    const hit = b.placedUnderCursor(new THREE.Vector2(ndc2.x, ndc2.y));
+    expect(hit).toBe(1);
+  });
+
+  // --- Item #4: a resize changes both the rendered mesh and the footprint ---
+
+  it('resizes the rendered mesh and footprint for plates, tubes, and the indexer', () => {
+    for (const id of ['plate-flat', 'plate-bent', 'frame-rail-2x1', 'indexer'] as const) {
+      const b = new BuilderScene(16 / 9);
+      b.tryPlaceCell(id, [0, 0, 0]);
+      expect(b.lastResizable()).toBe(true);
+      const before = b.meshWorldSize(0)!;
+      const beforeTop = b.occupiedTopZ(0);
+      // Grow every axis past the largest base dimension (the 2x1 tube is 1 m
+      // long) so the change is unambiguous for all four parts.
+      expect(b.resizeLast([1.2, 0.8, 0.5])).toBe(true);
+      const after = b.meshWorldSize(0)!;
+      const afterTop = b.occupiedTopZ(0);
+      // The rendered mesh grew on all three axes.
+      expect(after.x).toBeGreaterThan(before.x);
+      expect(after.y).toBeGreaterThan(before.y);
+      expect(after.z).toBeGreaterThan(before.z);
+      // The compiled footprint (occupied cells) grew in height too.
+      expect(afterTop).toBeGreaterThan(beforeTop);
+    }
+  });
 });

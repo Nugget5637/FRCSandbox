@@ -217,6 +217,36 @@ describe('compileBlueprint', () => {
     expect(big.spec.intake.capacity).toBeCloseTo(160, -1);
   });
 
+  it('scales the compiled footprint and mass of a resized part by its size override', () => {
+    // plate-flat, plate-bent, frame-rail-2x1, and the (newly resizable) indexer
+    // must each grow the robot's frame and its mass when given a size override.
+    for (const partId of ['plate-flat', 'plate-bent', 'frame-rail-2x1', 'indexer'] as const) {
+      // A swerve module anchors the drivetrain; the resized part sits on it so it
+      // is connected (and therefore counted toward the frame and mass).
+      const compileWith = (size?: [number, number, number]) =>
+        compileBlueprint(
+          loadBlueprint({
+            formatVersion: 1,
+            name: partId,
+            placements: [
+              { partId: 'swerve-module', cell: [0, 0, 0] },
+              size ? { partId, cell: [0, 0, 0], size } : { partId, cell: [0, 0, 0] },
+            ],
+            groups: [],
+          }),
+        );
+
+      const base = compileWith();
+      const big = compileWith([0.9, 0.9, 0.9]);
+      // The override enlarges the frame bounding box on at least one axis and
+      // raises the robot mass (volume-scaled) above the base placement.
+      const baseVolume = base.spec.frame.length * base.spec.frame.width * base.spec.frame.height;
+      const bigVolume = big.spec.frame.length * big.spec.frame.width * big.spec.frame.height;
+      expect(bigVolume).toBeGreaterThan(baseVolume);
+      expect(big.spec.mass).toBeGreaterThan(base.spec.mass);
+    }
+  });
+
   it('ignores a size override on a non-resizable part', () => {
     const plain = compileBlueprint(
       loadBlueprint({

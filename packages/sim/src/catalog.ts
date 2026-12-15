@@ -178,7 +178,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     currentDraw: 20,
     props: { capacity: 3, feedRate: 5, agitation: 1, shapedFloor: 1 },
     hollow: false,
-    resizable: false,
+    resizable: true,
   },
   {
     id: 'flywheel-shooter',

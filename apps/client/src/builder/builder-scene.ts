@@ -3,6 +3,7 @@ import {
   CELL_SIZE,
   HOPPER_WALL_FRACTION,
   canContain,
+  isIllegalInteriorChild,
   starterCatalog,
   type PartDefinition,
   type RobotBlueprint,
@@ -81,8 +82,11 @@ function partFootprint(
   }
 }
 
-function partGeometry(part: PartDefinition): THREE.BufferGeometry {
-  const [x, y, z] = partFootprint(part);
+function partGeometry(
+  part: PartDefinition,
+  size?: readonly [number, number, number],
+): THREE.BufferGeometry {
+  const [x, y, z] = partFootprint(part, size);
   if (part.shape.kind === 'cylinder') {
     const g = new THREE.CylinderGeometry(
       part.shape.radius,
@@ -94,6 +98,42 @@ function partGeometry(part: PartDefinition): THREE.BufferGeometry {
     return g;
   }
   return new THREE.BoxGeometry(x, y, z);
+}
+
+/**
+ * Builds a single-bend plate mesh (bent Lexan) as two flat panel legs that meet
+ * at the bend, so the override SCALES both legs and keeps the bend. The first
+ * leg lies flat along x; the second tilts up by `bendAngle` from the bend
+ * corner. Both share the plate thickness `z` and the panel width `y`. The group
+ * is returned centered on the footprint origin like the other part meshes.
+ */
+function bentPlateMesh(
+  size: readonly [number, number, number],
+  bendAngle: number,
+  material: THREE.Material,
+): THREE.Group {
+  const [x, y, z] = size;
+  const group = new THREE.Group();
+  const legA = x * 0.5;
+  const legB = x - legA;
+  const start = -x / 2;
+  const cornerX = start + legA;
+
+  const flat = new THREE.Mesh(new THREE.BoxGeometry(legA, y, z), material);
+  flat.position.set(start + legA / 2, 0, 0);
+  group.add(flat);
+
+  const bent = new THREE.Mesh(new THREE.BoxGeometry(legB, y, z), material);
+  // Rotate about y so the leg tilts up, then push its center out from the bend
+  // corner along the tilted direction so the two legs stay joined at the bend.
+  bent.rotation.y = -bendAngle;
+  bent.position.set(
+    cornerX + Math.cos(bendAngle) * (legB / 2),
+    0,
+    Math.sin(bendAngle) * (legB / 2),
+  );
+  group.add(bent);
+  return group;
 }
 
 function lambert(
@@ -205,7 +245,14 @@ function buildPartMesh(part: PartDefinition, size?: [number, number, number]): T
       break;
     }
     default: {
-      group.add(new THREE.Mesh(partGeometry(part), lambert(color)));
+      // Structure parts (plates, tubes): honor the size override so a resize
+      // actually rebuilds the mesh at the new dimensions. A bent plate becomes
+      // two tilted legs; everything else is a box sized to [x, y, z].
+      if (part.shape.kind === 'plate' && part.shape.bendAngle > 0) {
+        group.add(bentPlateMesh([x, y, z], part.shape.bendAngle, lambert(color)));
+      } else {
+        group.add(new THREE.Mesh(partGeometry(part, size), lambert(color)));
+      }
     }
   }
 
@@ -429,10 +476,12 @@ export class BuilderScene {
     if (!this.ghost || !this.selectedPartId) return;
     const part = this.catalog.get(this.selectedPartId);
     if (!part) return;
-    // Interior mode: a hopper is open, so preview the ghost ON its interior floor
-    // at the real drop spot, not on the world grid above the hopper.
-    if (this.activeContainer !== null) {
-      const interior = this.interiorGhostPlacement(ndc);
+    // Interior mode: a hopper is open OR the cursor is over a hopper the selected
+    // part can drop into, so preview the ghost ON that hopper's interior floor at
+    // the real drop spot, not stacked on the world grid above the hopper.
+    const container = this.selectedContainerTarget(ndc);
+    if (container !== null) {
+      const interior = this.interiorGhostPlacement(ndc, container);
       if (!interior) return;
       this.ghost.position.copy(interior.position);
       (this.ghost.material as THREE.MeshLambertMaterial).color.setHex(
@@ -661,6 +710,25 @@ export class BuilderScene {
   }
 
   /**
+   * With a palette part selected, the hollow container the cursor is over that
+   * the selected part could drop INTO, or null. This is the fix for the
+   * interior-placement regression (item #2): selecting an interior-legal part
+   * (a roller intake or an indexer) and clicking a hopper should route the drop
+   * into the hopper's open interior, not stack it on the hopper's top surface.
+   * Returns null when no part is selected, the selected part may never be
+   * contained (drivetrain/shooter/another hopper), or the cursor is not over a
+   * hollow container. A container already open (activeContainer) short-circuits
+   * to itself so hover/commit keep using the open interior.
+   */
+  selectedContainerTarget(ndc: THREE.Vector2): number | null {
+    if (!this.selectedPartId) return null;
+    if (this.activeContainer !== null) return this.activeContainer;
+    const child = this.catalog.get(this.selectedPartId);
+    if (!child || isIllegalInteriorChild(child)) return null;
+    return this.containerUnderCursor(ndc);
+  }
+
+  /**
    * The top-most placed part under the cursor, or null. Unlike
    * containerUnderCursor this matches ALL top-level placed parts (not just
    * hollow hoppers), so the selection model can pick any part to select; the
@@ -668,26 +736,56 @@ export class BuilderScene {
    * children (parentIndex set) are skipped, matching containerUnderCursor.
    */
   placedUnderCursor(ndc: THREE.Vector2): number | null {
-    const cell = this.cellUnderCursor(ndc);
-    if (!cell) return null;
-    const probe = { min: [cell[0], cell[1]], max: [cell[0], cell[1]] };
+    // Intersect the CURRENT camera ray with each top-level part's world-space
+    // bounding box and keep the NEAREST hit. This follows the part the cursor
+    // visually touches at any orbit angle, unlike an x/y probe built from the
+    // z=0 plane (which, once the view is rotated, lands on the cell BEHIND a
+    // tall part). Contained children are skipped, matching the old behavior.
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const ray = this.raycaster.ray;
     let found: number | null = null;
     let bestTop = -Infinity;
+    const box = new THREE.Box3();
+    const point = new THREE.Vector3();
     this.placed.forEach((p, i) => {
       const part = this.catalog.get(p.partId);
       if (!part || p.parentIndex !== undefined) return;
-      const b = this.occupiedCells(part, p.cell, p.size);
-      const hit =
-        probe.min[0]! <= b.max[0] &&
-        probe.max[0]! >= b.min[0] &&
-        probe.min[1]! <= b.max[1] &&
-        probe.max[1]! >= b.min[1];
-      if (hit && b.max[2] > bestTop) {
-        bestTop = b.max[2];
+      this.partWorldBox(part, p, box);
+      const top = box.max.z;
+      // Test the part's x/y FOOTPRINT COLUMN, not just its own-height box: a part
+      // is under the cursor when the camera ray passes over its footprint at any
+      // height. Extending z to a tall column keeps the pick correct at any orbit
+      // angle (the z=0-plane probe landed on the cell behind a tall part) while
+      // still letting stacked parts at the same footprint both qualify.
+      box.min.z = -100;
+      box.max.z = 100;
+      if (ray.intersectBox(box, point) === null) return;
+      // Among the footprint columns the ray crosses, prefer the highest-topped
+      // part: the surface the cursor visually lands on when parts stack.
+      if (top > bestTop) {
+        bestTop = top;
         found = i;
       }
     });
     return found;
+  }
+
+  /**
+   * Writes the world-space axis-aligned bounding box of a placed part into
+   * `out`. The box matches how the part is drawn: centered on its cell in x/y
+   * at its footprint size, with its base resting at the cell's z level (so the
+   * box spans [base, base + height]). Used by the camera-ray pick so the hit
+   * test runs against the real geometry the player sees.
+   */
+  private partWorldBox(part: PartDefinition, view: PlacedPartView, out: THREE.Box3): THREE.Box3 {
+    const [fx, fy, fz] = partFootprint(part, view.size);
+    const cx = view.cell[0] * CELL_SIZE;
+    const cy = view.cell[1] * CELL_SIZE;
+    const baseZ = view.cell[2] * CELL_SIZE;
+    out.min.set(cx - fx / 2, cy - fy / 2, baseZ);
+    out.max.set(cx + fx / 2, cy + fy / 2, baseZ + fz);
+    return out;
   }
 
   /** True if the placement at `index` is a hollow container (enterable hopper). */
@@ -960,10 +1058,17 @@ export class BuilderScene {
     // primary selection becomes null there, so no extra clearing is needed.
   }
 
-  /** Local-interior cell under the cursor for the active container, or null. */
-  private interiorCellUnderCursor(ndc: THREE.Vector2): [number, number, number] | null {
-    if (this.activeContainer === null) return null;
-    const parent = this.placed[this.activeContainer];
+  /**
+   * Local-interior cell under the cursor for `containerIndex` (default the
+   * active container), or null. Takes an explicit index so the hover ghost can
+   * preview into a hopper the cursor is over before it is formally entered.
+   */
+  private interiorCellUnderCursor(
+    ndc: THREE.Vector2,
+    containerIndex: number | null = this.activeContainer,
+  ): [number, number, number] | null {
+    if (containerIndex === null) return null;
+    const parent = this.placed[containerIndex];
     if (!parent) return null;
     const parentPart = this.catalog.get(parent.partId);
     if (!parentPart?.hollow) return null;
@@ -1057,32 +1162,44 @@ export class BuilderScene {
    * check), so the ghost color agrees with whether the click places. Exposed for
    * headless tests of the interior ghost z.
    */
-  interiorGhostPlacement(ndc: THREE.Vector2): { position: THREE.Vector3; ok: boolean } | null {
-    if (this.activeContainer === null || !this.selectedPartId) return null;
-    const parent = this.placed[this.activeContainer];
+  interiorGhostPlacement(
+    ndc: THREE.Vector2,
+    containerIndex: number | null = this.activeContainer,
+  ): { position: THREE.Vector3; ok: boolean } | null {
+    if (containerIndex === null || !this.selectedPartId) return null;
+    const parent = this.placed[containerIndex];
     if (!parent) return null;
     const parentPart = this.catalog.get(parent.partId);
     if (!parentPart?.hollow) return null;
     const child = this.catalog.get(this.selectedPartId);
     if (!child) return null;
-    const local = this.interiorCellUnderCursor(ndc);
+    const local = this.interiorCellUnderCursor(ndc, containerIndex);
     if (!local) return null;
-    const stackZ = this.interiorStackHeight(this.activeContainer, child, local);
+    const stackZ = this.interiorStackHeight(containerIndex, child, local);
     const placedCell: [number, number, number] = [local[0], local[1], stackZ];
     const position = this.containedWorldPosition(parent, parentPart, child, placedCell);
     const ok =
       canContain(parentPart, parent.size, child, placedCell) &&
-      !this.interiorOverlaps(this.activeContainer, child, placedCell);
+      !this.interiorOverlaps(containerIndex, child, placedCell);
     return { position, ok };
   }
 
-  /** Places the selected part inside the active container at the cursor. */
+  /**
+   * Places the selected part inside a hopper at the cursor. The target is the
+   * open container if one is active; otherwise, when a part is selected and the
+   * cursor is over a hopper the part may drop into, that hopper is entered and
+   * used (item #2: selecting a roller/indexer and clicking a hopper routes into
+   * its interior instead of stacking on its top). Returns a reason on failure.
+   */
   tryPlaceInsideCursor(ndc: THREE.Vector2): { ok: true } | { ok: false; reason: string } {
-    if (this.activeContainer === null) return { ok: false, reason: 'No container is open.' };
     if (!this.selectedPartId) return { ok: false, reason: 'Pick a part first.' };
-    const local = this.interiorCellUnderCursor(ndc);
+    const container = this.selectedContainerTarget(ndc);
+    if (container === null) return { ok: false, reason: 'No container is open.' };
+    // Open the container the drop routes into so later clicks keep landing in it.
+    if (this.activeContainer !== container) this.activeContainer = container;
+    const local = this.interiorCellUnderCursor(ndc, container);
     if (!local) return { ok: false, reason: 'Point inside the hopper.' };
-    return this.tryPlaceInside(this.activeContainer, this.selectedPartId, local);
+    return this.tryPlaceInside(container, this.selectedPartId, local);
   }
 
   /**
@@ -1502,6 +1619,20 @@ export class BuilderScene {
   placedCenter(index: number): THREE.Vector3 | null {
     const view = this.placed[index];
     return view ? view.mesh.position.clone() : null;
+  }
+
+  /**
+   * World-space size (x, y, z extents in meters) of the RENDERED mesh at
+   * `index`, or null for an out-of-range index. Exposed so headless tests can
+   * assert a resize actually rebuilds the mesh at the new dimensions (item #4),
+   * rather than only changing the footprint math.
+   */
+  meshWorldSize(index: number): THREE.Vector3 | null {
+    const view = this.placed[index];
+    if (!view) return null;
+    view.mesh.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(view.mesh);
+    return box.getSize(new THREE.Vector3());
   }
 
   /** True if the current build has at least one drivetrain part (drivable). */

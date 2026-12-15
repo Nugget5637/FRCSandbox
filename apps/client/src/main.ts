@@ -277,11 +277,16 @@ view.addEventListener('pointerup', (e) => {
     if (result.ok) refreshBuilder();
     else builderUI.toast(result.reason);
   } else if (builder.hasSelectedPart) {
-    // Placement mode: a left-click on the grid places the part. Deselect is
-    // served by re-clicking the palette item or Esc (item #5).
-    const result = builder.tryPlace(ndc);
-    if (result.ok) refreshBuilder();
-    else builderUI.toast(result.reason);
+    // Placement mode. When an interior-legal part is clicked onto a hopper, route
+    // the drop INTO that hopper's interior (item #2) rather than stacking it on
+    // the hopper's top; otherwise place it on the world grid. Deselect is served
+    // by re-clicking the palette item or Esc (item #5).
+    const container = builder.selectedContainerTarget(ndc);
+    const result = container !== null ? builder.tryPlaceInsideCursor(ndc) : builder.tryPlace(ndc);
+    if (result.ok) {
+      if (container !== null) builderUI.showContainerMode('Hollow hopper');
+      refreshBuilder();
+    } else builderUI.toast(result.reason);
   } else {
     // Nothing selected: clicking a placed hopper enters its interior; clicking
     // any other placed part selects it; clicking empty space clears any
