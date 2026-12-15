@@ -45,6 +45,31 @@ describe('BuilderScene', () => {
     expect(indexer.cell[2]).toBeGreaterThan(0);
   });
 
+  it('stacks a part placed over another part strictly above the one beneath it', () => {
+    const b = new BuilderScene(16 / 9);
+    // Part A (hopper) at the origin; its occupied cells span up to some top z.
+    expect(b.tryPlaceCell('hopper', [0, 0, 0]).ok).toBe(true);
+    const a = b.lastPlaced!;
+    const aTop = b.occupiedTopZ(0);
+    // Part B (indexer) dropped over A's footprint must land strictly above A and
+    // clear A's full height (its cell z sits at least one cell above A's top).
+    const res = b.tryPlaceCell('indexer', [a.cell[0], a.cell[1], 0]);
+    expect(res.ok).toBe(true);
+    const bPart = b.lastPlaced!;
+    expect(bPart.cell[2]).toBeGreaterThan(a.cell[2]);
+    expect(bPart.cell[2]).toBeGreaterThanOrEqual(aTop + 1);
+  });
+
+  it('reports a stackable over-part placement as placeable and an off-grid one as not', () => {
+    const b = new BuilderScene(16 / 9);
+    // A hopper sits at the origin. Hovering another part over its footprint is
+    // placeable (ghost green) because the drop auto-stacks on top of the hopper.
+    expect(b.tryPlaceCell('hopper', [0, 0, 0]).ok).toBe(true);
+    expect(b.canPlaceAtCell('indexer', [0, 0, 0])).toBe(true);
+    // An off-grid cell is not placeable (ghost red).
+    expect(b.canPlaceAtCell('indexer', [100, 100, 0])).toBe(false);
+  });
+
   it('undo removes the last part', () => {
     const b = new BuilderScene(16 / 9);
     b.tryPlaceCell('swerve-module', [0, 0, 0]);

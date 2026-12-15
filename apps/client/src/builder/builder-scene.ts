@@ -313,16 +313,39 @@ export class BuilderScene {
     return [Math.round(point.x / CELL_SIZE), Math.round(point.y / CELL_SIZE), 0];
   }
 
-  /** Moves the ghost to the cursor and colors it by whether placement is valid. */
+  /**
+   * Moves the ghost to the cursor and colors it by whether placement is valid.
+   *
+   * The ghost must mirror tryPlaceCell exactly: parts auto-stack, so the ghost
+   * is positioned at the STACKED drop z (resting on top of whatever sits under
+   * its footprint) rather than phasing into those parts at z=0, and its color
+   * comes from the same validity check the click uses, so green/red can never
+   * disagree with whether the click actually places.
+   */
   hover(ndc: THREE.Vector2): void {
     if (!this.ghost || !this.selectedPartId) return;
     const cell = this.cellUnderCursor(ndc);
     const part = this.catalog.get(this.selectedPartId);
     if (!cell || !part) return;
-    const z = this.dropZ(part, cell);
-    this.ghost.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, z);
-    const ok = !this.overlaps(part, cell);
+    const stackZ = this.stackHeight(part, cell);
+    const stacked: [number, number, number] = [cell[0], cell[1], stackZ];
+    const z = this.dropZ(part, stacked);
+    this.ghost.position.set(stacked[0] * CELL_SIZE, stacked[1] * CELL_SIZE, z);
+    const ok = this.placementReason(part, stacked) === null;
     (this.ghost.material as THREE.MeshLambertMaterial).color.setHex(ok ? GHOST_OK : GHOST_BAD);
+  }
+
+  /**
+   * Whether the hovered cell would be accepted as a placement, mirroring the
+   * ghost color: true where the ghost is green, false where it is red. The
+   * stacking z is applied first (like tryPlaceCell and hover), so a part dropped
+   * over existing parts reads as placeable, while an off-grid cell does not.
+   */
+  canPlaceAtCell(partId: string, cell: [number, number, number]): boolean {
+    const part = this.catalog.get(partId);
+    if (!part) return false;
+    const stackZ = this.stackHeight(part, cell);
+    return this.placementReason(part, [cell[0], cell[1], stackZ]) === null;
   }
 
   /**
@@ -349,25 +372,6 @@ export class BuilderScene {
       min: [cell[0] - halfX, cell[1] - halfY, cell[2]],
       max: [cell[0] - halfX + cx - 1, cell[1] - halfY + cy - 1, cell[2] + cz - 1],
     };
-  }
-
-  /** True if placing `part` at `cell` would overlap any existing part's cells. */
-  private overlaps(part: PartDefinition, cell: [number, number, number]): boolean {
-    const a = this.occupiedCells(part, cell);
-    return this.placed.some((p) => {
-      const existing = this.catalog.get(p.partId);
-      if (!existing) return false;
-      const b = this.occupiedCells(existing, p.cell);
-      // Axis-aligned cell-range intersection on all three axes.
-      return (
-        a.min[0] <= b.max[0] &&
-        a.max[0] >= b.min[0] &&
-        a.min[1] <= b.max[1] &&
-        a.max[1] >= b.min[1] &&
-        a.min[2] <= b.max[2] &&
-        a.max[2] >= b.min[2]
-      );
-    });
   }
 
   /** Visual z of a part's center when placed at `cell`. */
@@ -439,17 +443,30 @@ export class BuilderScene {
     const stackZ = this.stackHeight(part, cell);
     const placed: [number, number, number] = [cell[0], cell[1], stackZ];
 
-    if (!this.withinGrid(part, placed)) {
-      return { ok: false, reason: `${part.name} would go off the grid.` };
+    const reason = this.placementReason(part, placed);
+    if (reason !== null) return { ok: false, reason };
+
+    this.addPlacement(part, placed, group);
+    return { ok: true };
+  }
+
+  /**
+   * Shared placement validity check for an already-stacked cell. Returns null
+   * when the part may be placed there, or the reason string to show otherwise.
+   * Both tryPlaceCell and the hover/ghost preview call this, so the ghost color
+   * can never disagree with whether the click actually places.
+   */
+  private placementReason(part: PartDefinition, cell: [number, number, number]): string | null {
+    if (!this.withinGrid(part, cell)) {
+      return `${part.name} would go off the grid.`;
     }
     if (part.maxCount) {
       const count = this.placed.filter((p) => p.partId === part.id).length;
       if (count >= part.maxCount) {
-        return { ok: false, reason: `Limit of ${part.maxCount} ${part.name} reached.` };
+        return `Limit of ${part.maxCount} ${part.name} reached.`;
       }
     }
-    this.addPlacement(part, placed, group);
-    return { ok: true };
+    return null;
   }
 
   /** The lowest z-cell at which a part's footprint rests on top of existing parts. */
@@ -931,6 +948,19 @@ export class BuilderScene {
 
   get partCount(): number {
     return this.placed.length;
+  }
+
+  /**
+   * The top occupied cell-z of the placement at `index` (inclusive), honoring
+   * its size override. Exposed for headless tests that assert a stacked part
+   * lands strictly above the part beneath it.
+   */
+  occupiedTopZ(index: number): number {
+    const view = this.placed[index];
+    if (!view) return -1;
+    const part = this.catalog.get(view.partId);
+    if (!part) return -1;
+    return this.occupiedCells(part, view.cell, view.size).max[2];
   }
 
   /** True if the current build has at least one drivetrain part (drivable). */
