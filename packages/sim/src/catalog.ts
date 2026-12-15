@@ -61,6 +61,8 @@ export const PartDefinitionSchema = z.object({
   props: z.record(z.string(), z.number()).default({}),
   /** True if the part is hollow and can hold other modules inside (hopper). */
   hollow: z.boolean().default(false),
+  /** Maximum number of this part allowed on one robot. Omit for no limit. */
+  maxCount: z.number().int().positive().optional(),
 });
 export type PartDefinition = z.output<typeof PartDefinitionSchema>;
 
@@ -130,6 +132,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     // drive gear ratio and wheel radius; interpreted by the drivetrain stage
     props: { gearRatio: 6.75, wheelRadius: 0.05, maxModuleSpeed: 4.5 },
     hollow: false,
+    maxCount: 4, // a drivetrain has at most four swerve modules
   },
   // --- Functional modules ---
   {

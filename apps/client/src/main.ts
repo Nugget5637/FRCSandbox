@@ -6,6 +6,8 @@ import {
   loadBlueprint,
   loadGamePack,
   SIM_STEP_SECONDS,
+  starterCatalog,
+  validateBlueprint,
   type RobotEntry,
   type RobotSpec,
   type Simulation,
@@ -95,20 +97,27 @@ const input = new InputManager();
 setupTouchControls(app, input);
 
 // --- Bot creator (Milestone 4 builder stage) ---
+const builderCatalog = starterCatalog();
 const builder = new BuilderScene(view.clientWidth / view.clientHeight);
 const builderUI = new BuilderUI(app, {
   onSelectPart: (id) => builder.selectPart(id),
   onUndo: () => {
     builder.undo();
-    builderUI.update(computeStats(builder.toBlueprintSafe()));
+    refreshBuilder();
   },
   onClear: () => {
     builder.clear();
-    builderUI.update(computeStats(builder.toBlueprintSafe()));
+    refreshBuilder();
   },
   onExit: () => exitBuilder(),
 });
 builderUI.hide();
+
+/** Recomputes stats and the robot-check panel from the current build. */
+function refreshBuilder(): void {
+  builderUI.update(computeStats(builder.toBlueprintSafe()));
+  builderUI.setProblems(validateBlueprint(builder.toBlueprint('My robot'), builderCatalog));
+}
 
 let mode: 'drive' | 'build' = 'drive';
 
@@ -149,7 +158,9 @@ view.addEventListener('pointerup', (e) => {
   if (mode !== 'build') return;
   if (!dragMoved) {
     toNdc(e);
-    if (builder.placeAt(ndc)) builderUI.update(computeStats(builder.toBlueprintSafe()));
+    const result = builder.tryPlace(ndc);
+    if (result.ok) refreshBuilder();
+    else builderUI.toast(result.reason);
   }
   dragging = false;
 });
@@ -191,7 +202,7 @@ function enterBuilder(): void {
   }
   builderUI.show();
   hudCanvas.style.display = 'none';
-  builderUI.update(computeStats(builder.toBlueprintSafe()));
+  refreshBuilder();
   resizeBuilder();
 }
 

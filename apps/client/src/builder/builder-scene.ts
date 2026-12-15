@@ -346,21 +346,60 @@ export class BuilderScene {
     return cell[2] * CELL_SIZE + fz / 2;
   }
 
-  /** Places the selected part at the cursor. Returns true if it was placed. */
-  placeAt(ndc: THREE.Vector2, group?: string): boolean {
-    if (!this.selectedPartId) return false;
-    const part = this.catalog.get(this.selectedPartId);
-    if (!part) return false;
+  /**
+   * Tries to place the selected part at the cursor. Returns a result with a
+   * reason when it fails, so the UI can show why (off-grid, overlap, at limit).
+   */
+  tryPlace(ndc: THREE.Vector2, group?: string): { ok: true } | { ok: false; reason: string } {
+    if (!this.selectedPartId) return { ok: false, reason: 'Pick a part first.' };
     const cell = this.cellUnderCursor(ndc);
-    if (!cell || this.overlaps(part, cell)) return false;
+    if (!cell) return { ok: false, reason: 'Point at the build grid.' };
+    return this.tryPlaceCell(this.selectedPartId, cell, group);
+  }
 
+  /** Places a part at a specific grid cell, with the same checks as tryPlace. */
+  tryPlaceCell(
+    partId: string,
+    cell: [number, number, number],
+    group?: string,
+  ): { ok: true } | { ok: false; reason: string } {
+    const part = this.catalog.get(partId);
+    if (!part) return { ok: false, reason: 'Unknown part.' };
+    if (!this.withinGrid(part, cell)) {
+      return { ok: false, reason: `${part.name} would go off the grid.` };
+    }
+    if (this.overlaps(part, cell)) {
+      return { ok: false, reason: `${part.name} would overlap another part.` };
+    }
+    if (part.maxCount) {
+      const count = this.placed.filter((p) => p.partId === part.id).length;
+      if (count >= part.maxCount) {
+        return { ok: false, reason: `Limit of ${part.maxCount} ${part.name} reached.` };
+      }
+    }
+    this.addPlacement(part, cell, group);
+    return { ok: true };
+  }
+
+  /** Legacy boolean wrapper used by tests and simple callers. */
+  placeAt(ndc: THREE.Vector2, group?: string): boolean {
+    return this.tryPlace(ndc, group).ok;
+  }
+
+  /** True if the part's whole footprint stays inside the build grid. */
+  private withinGrid(part: PartDefinition, cell: [number, number, number]): boolean {
+    const { min, max } = this.occupiedCells(part, cell);
+    const half = GRID_CELLS / 2;
+    return min[0] >= -half && max[0] <= half && min[1] >= -half && max[1] <= half && min[2] >= 0;
+  }
+
+  private addPlacement(part: PartDefinition, cell: [number, number, number], group?: string): void {
     const mesh = buildPartMesh(part);
     mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell));
     this.scene.add(mesh);
     const view: PlacedPartView = { partId: part.id, cell, orientation: 0, mesh };
     if (group) view.group = group;
     this.placed.push(view);
-    return true;
   }
 
   /** Removes the most recently placed part. */

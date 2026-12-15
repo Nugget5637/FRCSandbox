@@ -57,9 +57,129 @@ export function loadBlueprint(data: unknown): RobotBlueprint {
   return result.data;
 }
 
+export interface BlueprintProblem {
+  severity: 'error' | 'warning';
+  message: string;
+}
+
+/**
+ * Checks a blueprint for problems to show the player, without throwing. Errors
+ * block driving; warnings are advisory. Covers: no drivetrain, per-part count
+ * limits (e.g. at most four swerve modules), and parts not connected to the
+ * robot body.
+ */
+export function validateBlueprint(
+  blueprint: RobotBlueprint,
+  catalog: Map<string, PartDefinition>,
+): BlueprintProblem[] {
+  const problems: BlueprintProblem[] = [];
+
+  let hasDrivetrain = false;
+  const counts = new Map<string, number>();
+  for (const placement of blueprint.placements) {
+    const part = catalog.get(placement.partId);
+    if (!part) continue;
+    if (part.role === 'drivetrain') hasDrivetrain = true;
+    counts.set(part.id, (counts.get(part.id) ?? 0) + 1);
+  }
+
+  if (!hasDrivetrain) {
+    problems.push({ severity: 'error', message: 'Add a drivetrain part so the robot can move.' });
+  }
+
+  for (const [partId, count] of counts) {
+    const part = catalog.get(partId);
+    if (part?.maxCount && count > part.maxCount) {
+      problems.push({
+        severity: 'error',
+        message: `Too many ${part.name}: ${count} placed, limit ${part.maxCount}.`,
+      });
+    }
+  }
+
+  if (hasDrivetrain) {
+    const connected = connectedPlacementIndices(blueprint, catalog);
+    const floating = blueprint.placements.length - connected.size;
+    if (floating > 0) {
+      problems.push({
+        severity: 'warning',
+        message: `${floating} part${floating > 1 ? 's are' : ' is'} not attached to the robot and won't count.`,
+      });
+    }
+  }
+
+  return problems;
+}
+
 interface Bounds {
   min: [number, number, number];
   max: [number, number, number];
+}
+
+/** Cell-space bounding box of a placement, inclusive. */
+function cellBox(
+  part: PartDefinition,
+  cell: readonly [number, number, number],
+): { min: [number, number, number]; max: [number, number, number] } {
+  const [fx, fy, fz] = partFootprint(part);
+  const cx = Math.max(1, Math.round(fx / CELL_SIZE));
+  const cy = Math.max(1, Math.round(fy / CELL_SIZE));
+  const cz = Math.max(1, Math.round(fz / CELL_SIZE));
+  return {
+    min: [cell[0], cell[1], cell[2]],
+    max: [cell[0] + cx - 1, cell[1] + cy - 1, cell[2] + cz - 1],
+  };
+}
+
+/** True if two inclusive cell boxes touch or overlap (adjacent counts as connected). */
+function boxesAdjacent(
+  a: { min: number[]; max: number[] },
+  b: { min: number[]; max: number[] },
+): boolean {
+  // Expand a by one cell, then test intersection: touching faces count as connected.
+  return (
+    a.min[0]! - 1 <= b.max[0]! &&
+    a.max[0]! + 1 >= b.min[0]! &&
+    a.min[1]! - 1 <= b.max[1]! &&
+    a.max[1]! + 1 >= b.min[1]! &&
+    a.min[2]! - 1 <= b.max[2]! &&
+    a.max[2]! + 1 >= b.min[2]!
+  );
+}
+
+/**
+ * Returns the indices of placements connected (directly or through a chain of
+ * touching parts) to any drivetrain part, by flood fill. Parts floating away
+ * from the robot body are excluded, so they don't count toward stats.
+ */
+export function connectedPlacementIndices(
+  blueprint: RobotBlueprint,
+  catalog: Map<string, PartDefinition>,
+): Set<number> {
+  const parts = blueprint.placements.map((p) => catalog.get(p.partId));
+  const boxes = blueprint.placements.map((p, i) => {
+    const part = parts[i];
+    return part ? cellBox(part, p.cell) : null;
+  });
+  const seeds = blueprint.placements
+    .map((_, i) => i)
+    .filter((i) => parts[i]?.role === 'drivetrain');
+
+  const connected = new Set<number>(seeds);
+  const stack = [...seeds];
+  while (stack.length) {
+    const i = stack.pop()!;
+    const bi = boxes[i];
+    if (!bi) continue;
+    blueprint.placements.forEach((_, j) => {
+      if (connected.has(j) || !boxes[j]) return;
+      if (boxesAdjacent(bi, boxes[j]!)) {
+        connected.add(j);
+        stack.push(j);
+      }
+    });
+  }
+  return connected;
 }
 
 function partFootprint(part: PartDefinition): [number, number, number] {
@@ -100,9 +220,13 @@ export function compileBlueprint(
   let capacity = 0;
   let shooter: PartDefinition | undefined;
 
-  for (const placement of blueprint.placements) {
+  // Only parts connected to the drivetrain count; floating parts are ignored.
+  const connected = connectedPlacementIndices(blueprint, catalog);
+
+  blueprint.placements.forEach((placement, index) => {
     const part = catalog.get(placement.partId);
     if (!part) throw new BlueprintError(`unknown part "${placement.partId}"`);
+    if (!connected.has(index)) return;
     roles.add(part.role);
     mass += part.mass;
     totalCurrent += part.currentDraw;
@@ -140,7 +264,7 @@ export function compileBlueprint(
         }
         break;
     }
-  }
+  });
 
   if (!roles.has('drivetrain')) {
     throw new BlueprintError('a robot needs at least one drivetrain part');

@@ -41,8 +41,7 @@ describe('BuilderScene', () => {
 
   it('undo removes the last part', () => {
     const b = new BuilderScene(16 / 9);
-    b.selectPart('frame-rail-2x1');
-    b.placeAt(CENTER);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]);
     expect(b.partCount).toBe(1);
     b.undo();
     expect(b.partCount).toBe(0);
@@ -67,12 +66,37 @@ describe('BuilderScene', () => {
 
   it('reports a drivetrain only once a drivetrain part is placed', () => {
     const b = new BuilderScene(16 / 9);
-    b.selectPart('roller-intake');
-    b.placeAt(CENTER);
+    b.tryPlaceCell('roller-intake', [0, 0, 0]);
     expect(b.hasDrivetrain()).toBe(false);
-    b.selectPart('swerve-module');
-    b.placeAt(new THREE.Vector2(0.2, 0.2));
+    b.tryPlaceCell('swerve-module', [5, 5, 0]);
     expect(b.hasDrivetrain()).toBe(true);
+  });
+
+  it('rejects a part that would fall off the grid', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('swerve-module');
+    // Place directly at a far-out cell via the blueprint path, then confirm an
+    // off-grid cell is rejected by tryPlaceCell.
+    const far = b.tryPlaceCell('swerve-module', [100, 100, 0]);
+    expect(far.ok).toBe(false);
+    if (!far.ok) expect(/off the grid/.test(far.reason)).toBe(true);
+    expect(b.partCount).toBe(0);
+  });
+
+  it('enforces the swerve module limit of four', () => {
+    const b = new BuilderScene(16 / 9);
+    // Place four modules at well-separated in-grid cells (modules are ~4 cells wide).
+    const cells: [number, number, number][] = [
+      [-8, -8, 0],
+      [8, -8, 0],
+      [-8, 8, 0],
+      [8, 8, 0],
+    ];
+    let placed = 0;
+    for (const c of cells) if (b.tryPlaceCell('swerve-module', c).ok) placed += 1;
+    expect(placed).toBe(4);
+    const fifth = b.tryPlaceCell('swerve-module', [0, 0, 0]);
+    expect(fifth.ok === false && /Limit of 4/.test(fifth.reason)).toBe(true);
   });
 
   it('loads a blueprint and reads the same parts back', () => {

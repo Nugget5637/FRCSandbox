@@ -1,6 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CatalogError, loadCatalog, starterCatalog, STARTER_CATALOG } from './catalog';
-import { BlueprintError, CELL_SIZE, compileBlueprint, loadBlueprint } from './blueprint';
+import {
+  BlueprintError,
+  CELL_SIZE,
+  compileBlueprint,
+  loadBlueprint,
+  validateBlueprint,
+} from './blueprint';
 import { checkRobotRules, type RobotSpec } from './robot';
 import { createSimulation, initPhysics, type RobotEntry } from './simulation';
 import { testArena } from './testing/fixtures';
@@ -80,6 +86,33 @@ describe('compileBlueprint', () => {
     expect(() => compileBlueprint(loadBlueprint(noDrive))).toThrow(/needs at least one drivetrain/);
   });
 
+  it('ignores parts not connected to the drivetrain', () => {
+    const connected = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Connected',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'roller-intake', cell: [0, 2, 0] }, // adjacent to the module
+        ],
+        groups: [],
+      }),
+    );
+    const floating = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Floating',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'roller-intake', cell: [30, 30, 0] }, // far away, disconnected
+        ],
+        groups: [],
+      }),
+    );
+    expect(connected.roles.has('intake')).toBe(true);
+    expect(floating.roles.has('intake')).toBe(false); // floating intake ignored
+  });
+
   it('rejects an unknown part', () => {
     const bad = {
       formatVersion: 1 as const,
@@ -88,6 +121,36 @@ describe('compileBlueprint', () => {
       groups: [],
     };
     expect(() => compileBlueprint(loadBlueprint(bad))).toThrow(BlueprintError);
+  });
+
+  it('reports problems: no drivetrain, too many modules, floating parts', () => {
+    const cat = starterCatalog();
+    const noDrive = loadBlueprint({
+      formatVersion: 1,
+      name: 'x',
+      placements: [{ partId: 'roller-intake', cell: [0, 0, 0] }],
+      groups: [],
+    });
+    expect(validateBlueprint(noDrive, cat).some((p) => /drivetrain/.test(p.message))).toBe(true);
+
+    const fiveModules = loadBlueprint({
+      formatVersion: 1,
+      name: 'x',
+      placements: [0, 3, 6, 9, 12].map((x) => ({ partId: 'swerve-module', cell: [x, 0, 0] })),
+      groups: [],
+    });
+    expect(validateBlueprint(fiveModules, cat).some((p) => /Too many/.test(p.message))).toBe(true);
+
+    const floating = loadBlueprint({
+      formatVersion: 1,
+      name: 'x',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'roller-intake', cell: [30, 30, 0] },
+      ],
+      groups: [],
+    });
+    expect(validateBlueprint(floating, cat).some((p) => p.severity === 'warning')).toBe(true);
   });
 
   it('produces a spec a simulation accepts and can drive', async () => {

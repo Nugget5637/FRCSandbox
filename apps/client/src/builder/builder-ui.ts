@@ -46,10 +46,18 @@ export interface BuilderCallbacks {
   onExit(): void;
 }
 
+export interface BuilderProblem {
+  severity: 'error' | 'warning';
+  message: string;
+}
+
 export class BuilderUI {
   readonly root: HTMLElement;
   private readonly bars = new Map<string, { fill: HTMLElement; value: HTMLElement }>();
   private readonly chips: HTMLElement;
+  private readonly problemsEl: HTMLElement;
+  private readonly toastEl: HTMLElement;
+  private toastTimer: ReturnType<typeof setTimeout> | undefined;
   private selectedButton: HTMLButtonElement | null = null;
 
   constructor(parent: HTMLElement, cb: BuilderCallbacks) {
@@ -119,8 +127,48 @@ export class BuilderUI {
     };
     actions.append(mk('Undo', cb.onUndo), mk('Clear', cb.onClear), mk('Drive ▶', cb.onExit));
 
-    this.root.append(palette, stats, actions);
+    // Robot-check problems panel, under the stats.
+    this.problemsEl = document.createElement('div');
+    this.problemsEl.className = 'builder-problems';
+    stats.appendChild(this.problemsEl);
+
+    // Transient toast for placement failures (off-grid, overlap, at limit).
+    this.toastEl = document.createElement('div');
+    this.toastEl.className = 'builder-toast';
+    this.toastEl.style.display = 'none';
+
+    this.root.append(palette, stats, actions, this.toastEl);
     parent.appendChild(this.root);
+  }
+
+  /** Shows a brief message, e.g. why a placement was rejected. */
+  toast(message: string): void {
+    this.toastEl.textContent = message;
+    this.toastEl.style.display = 'block';
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => (this.toastEl.style.display = 'none'), 2200);
+  }
+
+  /** Updates the robot-check panel with current problems. */
+  setProblems(problems: BuilderProblem[]): void {
+    this.problemsEl.replaceChildren();
+    if (problems.length === 0) {
+      const ok = document.createElement('div');
+      ok.className = 'robot-check ok';
+      ok.textContent = 'Robot check: ready';
+      this.problemsEl.appendChild(ok);
+      return;
+    }
+    const head = document.createElement('div');
+    head.className = 'robot-check attention';
+    head.textContent = 'Robot check: needs attention';
+    this.problemsEl.appendChild(head);
+    for (const p of problems) {
+      const row = document.createElement('div');
+      row.className = `problem ${p.severity}`;
+      row.textContent = `${p.severity === 'error' ? '✕' : '⚠'} ${p.message}`;
+      this.problemsEl.appendChild(row);
+    }
   }
 
   update(stats: RobotStats): void {
