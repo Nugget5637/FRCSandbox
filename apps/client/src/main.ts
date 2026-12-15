@@ -70,13 +70,19 @@ function specFromBlueprint(bp: Parameters<typeof loadBlueprint>[0]): RobotSpec {
   };
 }
 
+/** Preload clamped to the robot's capacity, so the sim never rejects it. */
+function legalPreload(spec: RobotSpec): number {
+  return Math.min(pack.preload?.maxPerRobot ?? 0, spec.intake.capacity);
+}
+
+const initialSpec = specFromBlueprint(SAMPLE_BLUEPRINT);
 const robot: RobotEntry = {
   id: 'blue-1',
   alliance: 'blue',
-  spec: specFromBlueprint(SAMPLE_BLUEPRINT),
+  spec: initialSpec,
   // REEFSCAPE robots start between the ROBOT STARTING LINE and the BARGE, facing the reef.
   start: reefscape ? { x: 7.9, y: 6.0, yaw: Math.PI } : { x: 2.0, y: 4.0345, yaw: 0 },
-  preload: pack.preload?.maxPerRobot ?? 0,
+  preload: legalPreload(initialSpec),
 };
 /** Human player stations the player controls (their own alliance's). */
 const ownStations = pack.humanPlayerStations
@@ -214,7 +220,7 @@ function exitBuilder(): void {
   // If the player built a drivable robot, use it. Otherwise keep the current one.
   if (builder.hasDrivetrain()) {
     robot.spec = specFromBlueprint(builder.toBlueprint('My robot'));
-    robot.preload = pack.preload?.maxPerRobot ?? 0;
+    robot.preload = legalPreload(robot.spec);
     void restart();
   }
 }
