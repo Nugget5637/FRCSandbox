@@ -97,6 +97,26 @@ Replaces the velocity-driven box. Per-corner swerve modules read the built robot
 
 Time for a piece to travel intake -> ready is a state machine with per-component timers **derived from each component's properties and design modifiers** (agitation, floor shape, capacity pressure, jam chance), not a fixed constant and not soft-body physics. Example: a solid-floor hopper with an active fold-in feeder (like Team 2910's Reblitz) feeds faster and steadier than a passive net hopper. The model captures the effect of a design choice the player selects, not geometry it deduces.
 
+### Parametric indexer and its derived feed-rate optimum
+
+The indexer is a parametric, resizable part. Resizing it scales the outer box; the tuned parameter is `spinnerRadius` (m), the size of the center spinning element. Its output feed rate is **derived by a closed-form formula**, not a rigid-body sim of a spinning wheel. The part is DATA; the throughput is a smooth curve with a single interior optimum. `indexerFeedRate({ spinnerSize, pieceSize, hopperSize })` lives in `packages/sim/src/blueprint.ts` and is pure, so it takes the sizes as inputs and is directly testable.
+
+Reasoning (the physics the formula encodes):
+
+- Output rate is roughly `(spinner surface speed) / (piece pitch)` times a singulation efficiency. With a bounded rim speed, a bigger spinner spins slower, so it completes fewer cycles per second; a spinner too small cannot present a full piece-diameter of grip arc to reliably singulate one piece at a time.
+- Two competing factors, with `r` the spinner radius and `d` the piece diameter:
+  - `grip(r) = r^2 / (r^2 + (GRIP_K * d)^2)` rises from 0 toward 1, so a spinner too small to grip and separate one piece is penalized.
+  - `cycles(r) = 1 / (1 + (r / (CYCLE_K * d))^2)` falls toward 0, so a spinner too large (fewer revolutions per second at a bounded rim speed, and it wastes hopper feed volume) is penalized.
+- `feed(r) = BASE_RATE * grip(r) * cycles(r)` is smooth, positive, rises then falls, and has one interior maximum. Maximizing `grip * cycles` over `r` gives
+
+  `r* = sqrt(GRIP_K * CYCLE_K) * d`
+
+  so the optimum spinner size scales **linearly** with the piece diameter: larger pieces want a larger spinner. With the shipped constants `GRIP_K = 1.0` and `CYCLE_K = 1.44`, `r* = 1.2 * d` (for example `r* ~ 0.137 m` for a 0.114 m coral, `r* ~ 0.18 m` for a 0.15 m fuel ball). `BASE_RATE = 14` sets the magnitude, giving a peak of about 4.9 pieces/sec at the optimum.
+
+- A final hopper factor `hopper(r) = 1 / (1 + (r / hopperSize)^4)` penalizes a spinner larger than the hopper interior can hold (wasted feed volume). It stays near 1 while the spinner fits the hopper, so it does not move the optimum for a sanely sized hopper, and it only bites once the spinner approaches or exceeds the interior.
+
+`compileBlueprint` supplies the sizes: the piece diameter is the smallest piece bounding diameter across the active pack's `pieceTypes` (falling back to `DEFAULT_PIECE_DIAMETER = 0.12 m` when no pack is available), and the hopper size is the interior of the hopper the indexer sits in (via `parentIndex`) or the indexer's own smaller horizontal side when standalone. The derived rate flows into the compiled result and the builder's FEED RATE stat bar instead of the static `props.feedRate`, which stays as the fallback for a transport part without a spinner parameter.
+
 ## Coordination
 
 - Heavily rewrites `apps/client/` and the robot model in `packages/sim/`. Whoever builds this owns the client and robot/engine code until it merges. Safe in parallel: CAD pipeline (M7, `tools/cad/`), manual assist (M8, `tools/manual-assist/`), part-data authoring.

@@ -206,7 +206,14 @@ export const STARTER_CATALOG: PartDefinition[] = [
     shape: { kind: 'box', size: [0.3, 0.1, 0.1] },
     mass: 0.8,
     currentDraw: 20,
-    props: { capacity: 3, feedRate: 5, agitation: 1, shapedFloor: 1 },
+    // `spinnerRadius` (m) is the tuned size of the center spinning element. The
+    // outer box scales with the resizable size override, but the spinner is its
+    // own parameter: the indexer's output feed rate is DERIVED from it against
+    // the game-piece size and the feeding hopper (see indexerFeedRate in
+    // blueprint.ts). `feedRate` stays as the static fallback used when no spinner
+    // parameter or piece size is available. capacity/agitation/shapedFloor keep
+    // their meaning for the transport stage.
+    props: { capacity: 3, feedRate: 5, agitation: 1, shapedFloor: 1, spinnerRadius: 0.06 },
     hollow: false,
     resizable: true,
   },

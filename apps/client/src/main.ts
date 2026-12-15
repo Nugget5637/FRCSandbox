@@ -5,6 +5,7 @@ import {
   createSimulation,
   loadBlueprint,
   loadGamePack,
+  smallestPieceDiameter,
   SIM_STEP_SECONDS,
   starterCatalog,
   validateBlueprint,
@@ -46,13 +47,21 @@ const reefscape = new URLSearchParams(location.search).get('pack') === 'reefscap
 const pack = loadGamePack(reefscape ? reefscapeData : rebuiltData);
 
 /**
+ * Compile options for this pack: the smallest game-piece singulation diameter so
+ * a parametric indexer derives its feed rate against the pieces this game uses.
+ * Built conditionally so `pieceSize` is never set to undefined (exactOptionalPropertyTypes).
+ */
+const packPieceSize = smallestPieceDiameter(pack.pieceTypes);
+const compileOptions = packPieceSize !== undefined ? { pieceSize: packPieceSize } : {};
+
+/**
  * Compiles a blueprint into a drive-ready spec, clamped to the pack's robot
  * rules so a player's creation is always legal to drive. Milestone 4 stage 1
  * derives rough capabilities; the sample blueprint stands in until the player
  * builds their own in The Pits (press B).
  */
 function specFromBlueprint(bp: Parameters<typeof loadBlueprint>[0]): RobotSpec {
-  const { spec } = compileBlueprint(loadBlueprint(bp));
+  const { spec } = compileBlueprint(loadBlueprint(bp), starterCatalog(), compileOptions);
   const r = pack.robotRules;
   // Shrink the frame to fit the perimeter and height limits if needed.
   let { length, width, height } = spec.frame;
@@ -132,7 +141,7 @@ builderUI.hide();
 
 /** Recomputes stats, the robot-check panel, and the resize panel from the build. */
 function refreshBuilder(): void {
-  builderUI.update(computeStats(builder.toBlueprintSafe()));
+  builderUI.update(computeStats(builder.toBlueprintSafe(), builderCatalog, compileOptions));
   builderUI.setProblems(validateBlueprint(builder.toBlueprint('My robot'), builderCatalog));
   // Show the resize panel only when the last placed part is resizable.
   const last = builder.lastPlaced;

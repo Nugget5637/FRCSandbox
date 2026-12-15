@@ -12,6 +12,7 @@ const STAT_ROWS: { key: keyof Omit<RobotStats, 'roles'>; label: string; unit: st
   { key: 'push', label: 'PUSH', unit: 'lb' },
   { key: 'fireRate', label: 'FIRE RATE', unit: 'bps' },
   { key: 'intakeRate', label: 'INTAKE RATE', unit: 'bps' },
+  { key: 'feedRate', label: 'FEED RATE', unit: 'bps' },
   { key: 'capacity', label: 'CAPACITY', unit: '' },
   { key: 'shootOnMove', label: 'SHOOT ON MOVE', unit: '%' },
 ];
@@ -30,6 +31,8 @@ function displayValue(key: keyof Omit<RobotStats, 'roles'>, value: number): stri
     case 'fireRate':
     case 'intakeRate':
       return `${value.toFixed(0)} bps`;
+    case 'feedRate':
+      return `${value.toFixed(1)} bps`;
     case 'capacity':
       return `${value.toFixed(0)}`;
     case 'shootOnMove':

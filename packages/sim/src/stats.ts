@@ -1,4 +1,4 @@
-import { compileBlueprint, type RobotBlueprint } from './blueprint';
+import { compileBlueprint, type CompileOptions, type RobotBlueprint } from './blueprint';
 import { starterCatalog, type PartDefinition } from './catalog';
 
 /**
@@ -20,6 +20,13 @@ export interface RobotStats {
   fireRate: number;
   /** Pieces acquired per second by the intake, or 0. */
   intakeRate: number;
+  /**
+   * Pieces per second the best transport part (indexer) feeds through. For a
+   * parametric indexer this is the DERIVED rate from its spinner size, the
+   * game-piece size, and the feeding hopper (see indexerFeedRate), not the
+   * static prop.
+   */
+  feedRate: number;
   /** Pieces the robot can hold. */
   capacity: number;
   /** 0..1: how well it can score while moving (shooter + stable base). */
@@ -38,6 +45,7 @@ export const STAT_MAX: Record<keyof Omit<RobotStats, 'roles'>, number> = {
   push: 700,
   fireRate: 10,
   intakeRate: 8,
+  feedRate: 8,
   capacity: 30,
   shootOnMove: 1,
   mass: 56,
@@ -47,8 +55,9 @@ export const STAT_MAX: Record<keyof Omit<RobotStats, 'roles'>, number> = {
 export function computeStats(
   blueprint: RobotBlueprint,
   catalog: Map<string, PartDefinition> = starterCatalog(),
+  options: CompileOptions = {},
 ): RobotStats {
-  const { spec, totalCurrent, roles } = compileBlueprint(blueprint, catalog);
+  const { spec, totalCurrent, roles, feedRate } = compileBlueprint(blueprint, catalog, options);
 
   // Walk the parts once more for role-specific rates.
   let fireRate = 0;
@@ -78,6 +87,7 @@ export function computeStats(
     push,
     fireRate,
     intakeRate,
+    feedRate,
     capacity: spec.intake.capacity,
     shootOnMove,
     mass: spec.mass,

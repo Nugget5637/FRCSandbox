@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { starterCatalog, type PartDefinition, type PartRole } from './catalog';
+import type { PieceShape } from './pack';
 import type { RobotSpec } from './robot';
 
 /**
@@ -481,6 +482,116 @@ function placementMass(part: PartDefinition, size?: readonly [number, number, nu
 }
 
 /**
+ * Default game-piece diameter (m) used by the indexer feed-rate formula when no
+ * pack or piece size is available. Sits between the common small pieces (a
+ * ~0.11 m coral, a ~0.15 m fuel ball) so a standalone indexer still has a
+ * sensible optimum to tune against.
+ */
+export const DEFAULT_PIECE_DIAMETER = 0.12;
+
+/**
+ * Characteristic singulation diameter (m) of a game piece: the cross-section the
+ * indexer's spinner must grip and separate one at a time. A sphere uses its full
+ * diameter, a cylinder the diameter of its round cross-section (what rolls
+ * against the spinner), and a box its smallest side (the orientation it most
+ * readily feeds in).
+ */
+export function pieceDiameter(shape: PieceShape): number {
+  switch (shape.kind) {
+    case 'sphere':
+      return shape.radius * 2;
+    case 'cylinder':
+      return shape.radius * 2;
+    case 'box':
+      return Math.min(shape.size[0], shape.size[1], shape.size[2]);
+  }
+}
+
+/**
+ * Smallest singulation diameter (m) across a pack's piece types, or undefined
+ * when there are none. The indexer tunes to the smallest piece it must feed,
+ * because that is the hardest to grip reliably.
+ */
+export function smallestPieceDiameter(
+  pieceTypes: ReadonlyArray<{ shape: PieceShape }>,
+): number | undefined {
+  let smallest: number | undefined;
+  for (const piece of pieceTypes) {
+    const d = pieceDiameter(piece.shape);
+    if (smallest === undefined || d < smallest) smallest = d;
+  }
+  return smallest;
+}
+
+/** Inputs to the indexer feed-rate derivation; all sizes in meters. */
+export interface IndexerFeedInput {
+  /** Radius of the center spinning element (m). */
+  spinnerSize: number;
+  /** Singulation diameter of the game piece being fed (m). */
+  pieceSize: number;
+  /** Characteristic interior size of the feeding hopper (m): its smallest horizontal side. */
+  hopperSize: number;
+}
+
+/**
+ * Tuning constants for the feed-rate model (see indexerFeedRate). GRIP_K and
+ * CYCLE_K set where the too-small and too-large penalties bite relative to the
+ * piece diameter; their geometric mean fixes the optimum spinner radius at
+ * r* = sqrt(GRIP_K * CYCLE_K) * d = 1.2 * d. BASE_RATE scales the whole curve to
+ * a believable pieces-per-second magnitude (peak ~4.9/s at the optimum).
+ */
+const GRIP_K = 1.0;
+const CYCLE_K = 1.44;
+const BASE_RATE = 14;
+/** How hard a spinner larger than the hopper interior is penalized (exponent). */
+const HOPPER_PENALTY_EXP = 4;
+
+/**
+ * Derived indexer output feed rate (pieces/sec) as a CLOSED-FORM function of the
+ * center spinner radius, the game-piece size, and the feeding hopper size. No
+ * rigid-body sim: the indexer is DATA and the throughput is a smooth curve with
+ * a single interior optimum.
+ *
+ * Reasoning (the physics the formula encodes):
+ *   output rate ~ (spinner surface speed) / (piece pitch) * singulation efficiency
+ * With a bounded rim speed, a bigger spinner spins slower (fewer cycles/sec),
+ * while a spinner too small cannot present a full piece-diameter of grip arc to
+ * reliably singulate one piece. Two competing factors give one peak:
+ *   - grip(r)   = r^2 / (r^2 + (GRIP_K*d)^2)   rises from 0, so a spinner too
+ *                 small to grip/separate one piece is penalized.
+ *   - cycles(r) = 1 / (1 + (r / (CYCLE_K*d))^2) falls toward 0, so a spinner too
+ *                 large (fewer revolutions/sec at a bounded rim speed) is penalized.
+ * feed(r) = BASE_RATE * grip(r) * cycles(r) is smooth, positive, rises then
+ * falls, and has a UNIQUE interior maximum. Maximizing grip*cycles over r gives
+ *   r* = sqrt(GRIP_K * CYCLE_K) * d
+ * so the optimum spinner size scales LINEARLY with the piece diameter d (bigger
+ * pieces want a bigger spinner). Finally a hopper factor
+ *   hopper(r) = 1 / (1 + (r / hopperSize)^HOPPER_PENALTY_EXP)
+ * penalizes a spinner larger than the hopper interior can hold (it wastes feed
+ * volume); it stays ~1 while the spinner fits the hopper, so it does not move the
+ * optimum for a sanely sized hopper.
+ */
+export function indexerFeedRate({ spinnerSize, pieceSize, hopperSize }: IndexerFeedInput): number {
+  const r = Math.max(0, spinnerSize);
+  const d = Math.max(1e-6, pieceSize);
+  const a = GRIP_K * d;
+  const b = CYCLE_K * d;
+  const grip = (r * r) / (r * r + a * a);
+  const cycles = 1 / (1 + (r / b) * (r / b));
+  const h = Math.max(1e-6, hopperSize);
+  const hopper = 1 / (1 + Math.pow(r / h, HOPPER_PENALTY_EXP));
+  return BASE_RATE * grip * cycles * hopper;
+}
+
+/**
+ * The optimal spinner radius (m) for a given piece diameter, ignoring the hopper
+ * cap: r* = sqrt(GRIP_K * CYCLE_K) * d. Exposed for tuning and tests.
+ */
+export function optimalSpinnerRadius(pieceSize: number): number {
+  return Math.sqrt(GRIP_K * CYCLE_K) * Math.max(0, pieceSize);
+}
+
+/**
  * Compiles a blueprint into a RobotSpec the current engine understands.
  *
  * Stage 1 derivation (intentionally simple, refined in later stages):
@@ -490,10 +601,18 @@ function placementMass(part: PartDefinition, size?: readonly [number, number, nu
  * - the best intake sets the capture zone; transport capacity sums
  * - the best shooter sets the release; absent shooter yields a gentle drop
  */
+/** Optional context for compilation. `pieceSize` is the game-piece singulation
+ * diameter (m) the indexer tunes its derived feed rate against; omit it to use
+ * DEFAULT_PIECE_DIAMETER. */
+export interface CompileOptions {
+  pieceSize?: number;
+}
+
 export function compileBlueprint(
   blueprint: RobotBlueprint,
   catalog: Map<string, PartDefinition> = starterCatalog(),
-): { spec: RobotSpec; totalCurrent: number; roles: Set<PartRole> } {
+  options: CompileOptions = {},
+): { spec: RobotSpec; totalCurrent: number; roles: Set<PartRole>; feedRate: number } {
   const bounds: Bounds = {
     min: [Infinity, Infinity, Infinity],
     max: [-Infinity, -Infinity, -Infinity],
@@ -507,7 +626,10 @@ export function compileBlueprint(
   let intakeWidth = 0;
   let intakeRate = 0;
   let capacity = 0;
+  let feedRate = 0;
   let shooter: PartDefinition | undefined;
+
+  const pieceSize = options.pieceSize ?? DEFAULT_PIECE_DIAMETER;
 
   // Only parts connected to the drivetrain count; floating parts are ignored.
   const connected = connectedPlacementIndices(blueprint, catalog);
@@ -553,9 +675,31 @@ export function compileBlueprint(
         intakeWidth = Math.max(intakeWidth, part.props.width ?? 0.5);
         intakeRate = Math.max(intakeRate, part.props.intakeRate ?? 3);
         break;
-      case 'transport':
+      case 'transport': {
         capacity += Math.round((part.props.capacity ?? 0) * sizeScale);
+        // A transport part's feed contribution. An indexer with a spinner
+        // parameter derives its rate from the spinner size, the game-piece size,
+        // and the feeding hopper interior (see indexerFeedRate). Any other
+        // transport part keeps its static props.feedRate.
+        const spinnerSize = part.props.spinnerRadius;
+        if (spinnerSize !== undefined) {
+          // Hopper size: the interior of the hopper this indexer sits in, when
+          // contained; otherwise the indexer's own smaller horizontal side.
+          let hopperSize = Math.min(fx, fy);
+          if (placement.parentIndex !== undefined) {
+            const parentPlacement = blueprint.placements[placement.parentIndex];
+            const parentPart = parentPlacement ? catalog.get(parentPlacement.partId) : undefined;
+            if (parentPart?.hollow) {
+              const interior = hopperInteriorMeters(parentPart, parentPlacement!.size);
+              hopperSize = Math.min(interior[0], interior[1]);
+            }
+          }
+          feedRate = Math.max(feedRate, indexerFeedRate({ spinnerSize, pieceSize, hopperSize }));
+        } else if (part.props.feedRate !== undefined) {
+          feedRate = Math.max(feedRate, part.props.feedRate);
+        }
         break;
+      }
       case 'shooter':
         if (!shooter || (part.props.launchSpeed ?? 0) > (shooter.props.launchSpeed ?? 0)) {
           shooter = part;
@@ -595,5 +739,5 @@ export function compileBlueprint(
       : { height: 0.3, speed: 1, pitch: 0 },
   };
 
-  return { spec, totalCurrent, roles };
+  return { spec, totalCurrent, roles, feedRate };
 }

@@ -7,8 +7,12 @@ import {
   compileBlueprint,
   connectedPlacementIndices,
   hopperInterior,
+  indexerFeedRate,
   isIllegalInteriorChild,
   loadBlueprint,
+  optimalSpinnerRadius,
+  pieceDiameter,
+  smallestPieceDiameter,
   validateBlueprint,
 } from './blueprint';
 import { checkRobotRules, type RobotSpec } from './robot';
@@ -501,5 +505,173 @@ describe('hopper containment', () => {
     expect(bp.placements[2]!.cell).toEqual([1, 2, 3]);
     // A plain blueprint has no parentIndex field (optional, omitted).
     expect(bp.placements[0]!.parentIndex).toBeUndefined();
+  });
+});
+
+describe('indexer feed-rate derivation', () => {
+  // A hopper large enough that its penalty stays inactive, isolating the
+  // piece-size-driven optimum from the hopper cap.
+  const BIG_HOPPER = 2.0;
+
+  it('peaks at the optimal spinner size and is lower below and above it', () => {
+    const pieceSize = 0.12;
+    const rStar = optimalSpinnerRadius(pieceSize);
+    const atPeak = indexerFeedRate({ spinnerSize: rStar, pieceSize, hopperSize: BIG_HOPPER });
+    const below = indexerFeedRate({ spinnerSize: rStar * 0.5, pieceSize, hopperSize: BIG_HOPPER });
+    const above = indexerFeedRate({ spinnerSize: rStar * 2, pieceSize, hopperSize: BIG_HOPPER });
+    expect(atPeak).toBeGreaterThan(0);
+    expect(atPeak).toBeGreaterThan(below);
+    expect(atPeak).toBeGreaterThan(above);
+  });
+
+  it('has a unique interior argmax when scanned across a range', () => {
+    const pieceSize = 0.12;
+    const rStar = optimalSpinnerRadius(pieceSize);
+    let bestR = 0;
+    let bestRate = -Infinity;
+    const samples: number[] = [];
+    // Scan from well below to well above the optimum.
+    for (let i = 1; i <= 200; i++) {
+      const r = (i / 200) * (rStar * 4);
+      const rate = indexerFeedRate({ spinnerSize: r, pieceSize, hopperSize: BIG_HOPPER });
+      samples.push(rate);
+      if (rate > bestRate) {
+        bestRate = rate;
+        bestR = r;
+      }
+    }
+    // The argmax sits in the interior (not at either scanned end) and near r*.
+    expect(bestR).toBeGreaterThan(0);
+    expect(bestR).toBeCloseTo(rStar, 1);
+    // The curve rises then falls once: exactly one sign change in its slope.
+    let signChanges = 0;
+    for (let i = 2; i < samples.length; i++) {
+      const prev = samples[i - 1]! - samples[i - 2]!;
+      const next = samples[i]! - samples[i - 1]!;
+      if (prev > 0 && next < 0) signChanges++;
+    }
+    expect(signChanges).toBe(1);
+  });
+
+  it('penalizes a far-too-small and a far-too-large spinner below the optimum', () => {
+    const pieceSize = 0.15;
+    const rStar = optimalSpinnerRadius(pieceSize);
+    const atPeak = indexerFeedRate({ spinnerSize: rStar, pieceSize, hopperSize: BIG_HOPPER });
+    const tooSmall = indexerFeedRate({
+      spinnerSize: rStar * 0.1,
+      pieceSize,
+      hopperSize: BIG_HOPPER,
+    });
+    const tooLarge = indexerFeedRate({ spinnerSize: rStar * 8, pieceSize, hopperSize: BIG_HOPPER });
+    expect(tooSmall).toBeLessThan(atPeak);
+    expect(tooLarge).toBeLessThan(atPeak);
+    expect(tooSmall).toBeGreaterThan(0); // smooth and positive, never exactly 0 for r>0
+  });
+
+  it('scales the optimum spinner size with the piece size', () => {
+    const small = 0.08;
+    const large = 0.24;
+    // optimalSpinnerRadius is linear in the piece diameter.
+    expect(optimalSpinnerRadius(large)).toBeGreaterThan(optimalSpinnerRadius(small));
+
+    // The empirical argmax also tracks the piece size: the best spinner for the
+    // larger piece is larger than the best spinner for the smaller piece.
+    const argmaxFor = (pieceSize: number): number => {
+      let bestR = 0;
+      let bestRate = -Infinity;
+      for (let i = 1; i <= 400; i++) {
+        const r = (i / 400) * 1.0;
+        const rate = indexerFeedRate({ spinnerSize: r, pieceSize, hopperSize: BIG_HOPPER });
+        if (rate > bestRate) {
+          bestRate = rate;
+          bestR = r;
+        }
+      }
+      return bestR;
+    };
+    expect(argmaxFor(large)).toBeGreaterThan(argmaxFor(small));
+  });
+
+  it('penalizes a spinner larger than the hopper interior can hold', () => {
+    const pieceSize = 0.12;
+    const spinnerSize = optimalSpinnerRadius(pieceSize);
+    // The same spinner feeds less when the hopper is too small to hold it.
+    const roomy = indexerFeedRate({ spinnerSize, pieceSize, hopperSize: 2.0 });
+    const cramped = indexerFeedRate({ spinnerSize, pieceSize, hopperSize: spinnerSize * 0.5 });
+    expect(cramped).toBeLessThan(roomy);
+  });
+
+  it('derives a piece diameter from each piece shape and picks the smallest', () => {
+    expect(pieceDiameter({ kind: 'sphere', radius: 0.05 })).toBeCloseTo(0.1, 6);
+    expect(pieceDiameter({ kind: 'cylinder', radius: 0.06, length: 0.3 })).toBeCloseTo(0.12, 6);
+    expect(pieceDiameter({ kind: 'box', size: [0.3, 0.1, 0.2] })).toBeCloseTo(0.1, 6);
+    expect(
+      smallestPieceDiameter([
+        { shape: { kind: 'sphere', radius: 0.1 } },
+        { shape: { kind: 'cylinder', radius: 0.03, length: 0.3 } },
+      ]),
+    ).toBeCloseTo(0.06, 6);
+    expect(smallestPieceDiameter([])).toBeUndefined();
+  });
+
+  it('compileBlueprint uses the derived indexer feed rate, varying with spinner size', () => {
+    const catalog = starterCatalog();
+    const indexerDef = catalog.get('indexer')!;
+    const defaultSpinner = indexerDef.props.spinnerRadius!;
+    expect(defaultSpinner).toBeGreaterThan(0); // the indexer is parametric
+
+    const compileWithSpinner = (spinnerRadius: number, pieceSize: number) => {
+      // A catalog whose indexer carries the given spinner radius.
+      const parts = STARTER_CATALOG.map((p) =>
+        p.id === 'indexer' ? { ...p, props: { ...p.props, spinnerRadius } } : p,
+      );
+      return compileBlueprint(
+        loadBlueprint({
+          formatVersion: 1,
+          name: 'Indexer',
+          placements: [
+            { partId: 'swerve-module', cell: [0, 0, 0] },
+            { partId: 'indexer', cell: [0, 2, 0] }, // adjacent -> connected
+          ],
+          groups: [],
+        }),
+        loadCatalog(parts),
+        { pieceSize },
+      );
+    };
+
+    const pieceSize = 0.12;
+    const rStar = optimalSpinnerRadius(pieceSize);
+    const tuned = compileWithSpinner(rStar, pieceSize);
+    const detuned = compileWithSpinner(rStar * 3, pieceSize);
+    // The compiled feed rate reflects the spinner size, not a static prop.
+    expect(tuned.feedRate).toBeGreaterThan(0);
+    expect(tuned.feedRate).toBeGreaterThan(detuned.feedRate);
+    // It equals the pure function for the standalone indexer (hopper = its own box).
+    const expected = indexerFeedRate({
+      spinnerSize: rStar,
+      pieceSize,
+      hopperSize: Math.min(0.3, 0.1), // indexer box [0.3, 0.1, 0.1]
+    });
+    expect(tuned.feedRate).toBeCloseTo(expected, 6);
+  });
+
+  it('uses the feeding hopper interior for a contained indexer', () => {
+    const pieceSize = 0.12;
+    const compiled = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'ContainedIndexer',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0] },
+          { partId: 'indexer', cell: [0, 0, 0], parentIndex: 1 },
+        ],
+        groups: [],
+      }),
+      starterCatalog(),
+      { pieceSize },
+    );
+    expect(compiled.feedRate).toBeGreaterThan(0);
   });
 });
