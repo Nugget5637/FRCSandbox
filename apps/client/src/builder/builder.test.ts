@@ -730,4 +730,173 @@ describe('BuilderScene', () => {
     b.undo();
     expect(b.partCount).toBe(3);
   });
+
+  // --- Item #7: camera pan and constrained orbit ---
+
+  it('panBy translates the camera by the screen-plane offset it is given', () => {
+    const b = new BuilderScene(16 / 9);
+    const before = b.camera.position.clone();
+    b.panBy(0.1, 0.05);
+    const after = b.camera.position.clone();
+    // The camera moved (the look-at target slid in the screen plane).
+    const moved = after.distanceTo(before);
+    expect(moved).toBeGreaterThan(0);
+    expect(Number.isFinite(after.x) && Number.isFinite(after.y) && Number.isFinite(after.z)).toBe(
+      true,
+    );
+    // Pan is a pure translation: the camera shifts by the same world vector as
+    // the target, so the move equals the pan magnitude (|(0.1,0.05)|), not a
+    // rotation. Orbit angle and radius are unchanged, so a second equal-and-
+    // opposite pan returns the camera exactly to where it started.
+    expect(moved).toBeCloseTo(Math.hypot(0.1, 0.05), 6);
+    b.panBy(-0.1, -0.05);
+    expect(b.camera.position.distanceTo(before)).toBeLessThan(1e-9);
+  });
+
+  it('orbitConstrained locks rotation to the larger drag axis', () => {
+    // A mostly-horizontal drag changes only theta (azimuth), so a pure vertical
+    // orbit of the same small magnitude would not reproduce the camera position.
+    const horiz = new BuilderScene(16 / 9);
+    const posBefore = horiz.camera.position.clone();
+    horiz.orbitConstrained(0.3, 0.05); // |dTheta| > |dPhi| -> theta only
+    const thetaOnly = new BuilderScene(16 / 9);
+    thetaOnly.orbitBy(0.3, 0);
+    expect(horiz.camera.position.distanceTo(thetaOnly.camera.position)).toBeLessThan(1e-9);
+    expect(horiz.camera.position.distanceTo(posBefore)).toBeGreaterThan(0);
+
+    // A mostly-vertical drag changes only phi (elevation).
+    const vert = new BuilderScene(16 / 9);
+    vert.orbitConstrained(0.05, 0.3); // |dPhi| > |dTheta| -> phi only
+    const phiOnly = new BuilderScene(16 / 9);
+    phiOnly.orbitBy(0, 0.3);
+    expect(vert.camera.position.distanceTo(phiOnly.camera.position)).toBeLessThan(1e-9);
+  });
+
+  // --- Item #7: box-select (rubber-band) selection math ---
+
+  it('selectInScreenRect selects exactly the top-level parts inside the rectangle', () => {
+    const b = new BuilderScene(16 / 9);
+    // Three well-separated parts. Project each center to NDC, then draw a rect
+    // that encloses only the first two and confirm just those get selected.
+    b.tryPlaceCell('swerve-module', [-10, -10, 0]); // 0
+    b.tryPlaceCell('swerve-module', [-9, -9, 0]); // 1 (near 0)
+    b.tryPlaceCell('swerve-module', [12, 12, 0]); // 2 (far away)
+
+    b.camera.updateMatrixWorld();
+    const project = (i: number): THREE.Vector3 => b.placedCenter(i)!.project(b.camera);
+    const p0 = project(0);
+    const p1 = project(1);
+    const p2 = project(2);
+
+    // A rectangle spanning parts 0 and 1 but excluding part 2.
+    const min = new THREE.Vector2(Math.min(p0.x, p1.x) - 0.02, Math.min(p0.y, p1.y) - 0.02);
+    const max = new THREE.Vector2(Math.max(p0.x, p1.x) + 0.02, Math.max(p0.y, p1.y) + 0.02);
+    // Guard the test's own assumption: part 2 projects outside that rectangle.
+    const p2Inside = p2.x >= min.x && p2.x <= max.x && p2.y >= min.y && p2.y <= max.y;
+    expect(p2Inside).toBe(false);
+
+    const selected = b.selectInScreenRect(min, max);
+    expect(selected).toEqual([0, 1]);
+    expect(b.selectedIndices).toEqual([0, 1]);
+  });
+
+  it('selectInScreenRect ignores contained children (they travel with the hopper)', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // 0 top-level
+    expect(b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok).toBe(true); // 1 child
+    // A full-screen rubber-band covers everything; only the top-level hopper is
+    // selected, matching selectAll's contained-child handling.
+    const selected = b.selectInScreenRect(new THREE.Vector2(-1, -1), new THREE.Vector2(1, 1));
+    expect(selected).toEqual([0]);
+  });
+
+  it('selectInScreenRect clears the selection when the rectangle encloses nothing', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]);
+    b.selectPlaced(0);
+    // A tiny rectangle in a corner of NDC space encloses no part centers.
+    const selected = b.selectInScreenRect(
+      new THREE.Vector2(0.95, 0.95),
+      new THREE.Vector2(0.99, 0.99),
+    );
+    expect(selected).toEqual([]);
+    expect(b.selectedIndex).toBeNull();
+  });
+
+  it('a box-selection can be deleted through the existing selection model', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [-10, -10, 0]); // 0
+    b.tryPlaceCell('swerve-module', [-9, -9, 0]); // 1
+    b.selectInScreenRect(new THREE.Vector2(-1, -1), new THREE.Vector2(1, 1));
+    expect(b.selectedIndices.length).toBe(2);
+    b.deleteSelected();
+    expect(b.partCount).toBe(0);
+  });
+
+  // --- Item #6: resize-undo coalescing ---
+
+  it('coalesces a multi-tick resize into one undo entry', () => {
+    const b = new BuilderScene(16 / 9);
+    b.resizeSessionMs = 0; // disable the wall-clock debounce; drive the session by hand
+    b.tryPlaceCell('hopper', [0, 0, 0]);
+    const original = b.lastPlaced!.size; // undefined at base size
+    // One continuous gesture: several ticks on the SAME part, no other action.
+    b.resizeLast([0.6, 0.5, 0.4]);
+    b.resizeLast([0.62, 0.5, 0.4]);
+    b.resizeLast([0.65, 0.52, 0.42]);
+    const finalSize = b.lastPlaced!.size;
+    expect(finalSize).toEqual([0.65, 0.52, 0.42]);
+
+    // A single undo jumps back to the pre-gesture size in one step.
+    b.undo();
+    expect(b.lastPlaced!.size).toEqual(original);
+    // A single redo restores the final size in one step.
+    b.redo();
+    expect(b.lastPlaced!.size).toEqual([0.65, 0.52, 0.42]);
+  });
+
+  it('an intervening action splits a resize into two undo entries', () => {
+    const b = new BuilderScene(16 / 9);
+    b.resizeSessionMs = 0;
+    b.tryPlaceCell('hopper', [0, 0, 0]); // index 0
+    b.resizePlacement(0, [0.6, 0.5, 0.4]); // session A opens
+    b.resizePlacement(0, [0.62, 0.5, 0.4]); // same session A
+    // An intervening placement closes session A (pushHistory ends the session).
+    b.tryPlaceCell('swerve-module', [10, 10, 0]); // index 1
+    // A fresh resize of the hopper now opens a NEW session B.
+    b.resizePlacement(0, [0.7, 0.6, 0.5]); // session B
+    expect(b.resizePlacement(0, [0.72, 0.6, 0.5])).toBe(true); // same session B
+
+    const hopperSize = (): [number, number, number] | undefined =>
+      b.toBlueprint('X').placements.find((p) => p.partId === 'hopper')!.size as
+        [number, number, number] | undefined;
+
+    // Undo 1: reverts all of session B back to the end of session A.
+    b.undo();
+    expect(hopperSize()).toEqual([0.62, 0.5, 0.4]);
+    // Undo 2: reverts the swerve placement.
+    b.undo();
+    expect(b.partCount).toBe(1);
+    expect(hopperSize()).toEqual([0.62, 0.5, 0.4]);
+    // Undo 3: reverts all of session A back to the base (unsized) hopper.
+    b.undo();
+    expect(hopperSize()).toBeUndefined();
+  });
+
+  it('endResizeSession splits two otherwise-continuous resizes', () => {
+    const b = new BuilderScene(16 / 9);
+    b.resizeSessionMs = 0;
+    b.tryPlaceCell('hopper', [0, 0, 0]);
+    b.resizeLast([0.6, 0.5, 0.4]); // session 1
+    b.resizeLast([0.62, 0.5, 0.4]); // same session 1
+    b.endResizeSession(); // simulate the debounce gap
+    b.resizeLast([0.7, 0.6, 0.5]); // session 2
+
+    // Undo 1 reverts only session 2 (back to the end of session 1).
+    b.undo();
+    expect(b.lastPlaced!.size).toEqual([0.62, 0.5, 0.4]);
+    // Undo 2 reverts session 1 (back to the base, unsized hopper).
+    b.undo();
+    expect(b.lastPlaced!.size).toBeUndefined();
+  });
 });

@@ -260,6 +260,19 @@ export class BuilderScene {
   private orbit = { theta: Math.PI / 4, phi: Math.PI / 3.2, radius: 2.2 };
   private readonly target = new THREE.Vector3(0, 0, 0.2);
 
+  /**
+   * Open resize-gesture session (item #6). A continuous slider drag should
+   * collapse to ONE undo entry: the first resize of a part snapshots history
+   * once (the pre-gesture state) and records the part's index here; later
+   * resizes of the SAME part skip pushHistory so they coalesce. The session
+   * ends on a debounce gap (resizeSessionMs of no size change) or when any other
+   * mutating action runs, so the next resize starts a fresh undo entry.
+   */
+  private resizeSessionIndex: number | null = null;
+  private resizeSessionTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Debounce before an idle resize session auto-closes. Injectable for tests. */
+  resizeSessionMs = 2500;
+
   constructor(aspect: number) {
     this.scene.background = new THREE.Color(0x0b0d12);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.8));
@@ -303,6 +316,33 @@ export class BuilderScene {
     this.updateCamera();
   }
 
+  /**
+   * Orbits locked to a single axis: whichever of the horizontal (theta) or
+   * vertical (phi) drag delta is larger drives the rotation and the other is
+   * dropped (item #7, Alt+right-drag). Keeps the same clamps as orbitBy.
+   */
+  orbitConstrained(dTheta: number, dPhi: number): void {
+    if (Math.abs(dTheta) >= Math.abs(dPhi)) this.orbitBy(dTheta, 0);
+    else this.orbitBy(0, dPhi);
+  }
+
+  /**
+   * Pans the view by translating the orbit target in the camera's screen plane
+   * (item #7, middle-drag / Pan-mode left-drag): `dx` moves along screen-right,
+   * `dy` along screen-up, both in world meters. The camera keeps its angle and
+   * distance, so only the look-at point slides. Pan ends any resize session.
+   */
+  panBy(dx: number, dy: number): void {
+    this.endResizeSession();
+    this.camera.updateMatrixWorld();
+    const right = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    this.camera.matrixWorld.extractBasis(right, up, new THREE.Vector3());
+    this.target.addScaledVector(right, dx);
+    this.target.addScaledVector(up, dy);
+    this.updateCamera();
+  }
+
   zoomBy(factor: number): void {
     this.orbit.radius = Math.max(0.8, Math.min(6, this.orbit.radius * factor));
     this.updateCamera();
@@ -325,6 +365,7 @@ export class BuilderScene {
   }
 
   selectPart(partId: string | null): void {
+    this.endResizeSession();
     this.selectedPartId = partId;
     // Choosing a palette part (or clearing it) is mutually exclusive with having
     // a placed part selected: entering placement mode drops any placed selection.
@@ -669,6 +710,7 @@ export class BuilderScene {
    * palette selection and its ghost. An out-of-range index clears the selection.
    */
   selectPlaced(index: number | null): void {
+    this.endResizeSession();
     // Any single-selection also collapses a prior multi-selection.
     this.selectedPlacedExtra = [];
     if (index === null) {
@@ -720,6 +762,51 @@ export class BuilderScene {
     }
     this.selectedPlacedIndex = topLevel[0]!;
     this.selectedPlacedExtra = topLevel.slice(1);
+  }
+
+  /**
+   * Box-select (item #7): selects every top-level placed part whose projected
+   * center falls inside the screen-space rubber-band rectangle, given its two
+   * NDC corners (each component in [-1, 1]). Contained children (parentIndex
+   * set) are skipped so they travel with their container on copy/delete, exactly
+   * like selectAll. The corners may arrive in any order. Parts behind the camera
+   * (projected z outside [-1, 1]) are excluded. The resulting selection feeds
+   * the existing Ctrl+C / Delete, so a drag-select can be copied or removed.
+   * Returns the selected indices (ascending). Headless-testable: no render pass.
+   */
+  selectInScreenRect(ndcA: THREE.Vector2, ndcB: THREE.Vector2): number[] {
+    const minX = Math.min(ndcA.x, ndcB.x);
+    const maxX = Math.max(ndcA.x, ndcB.x);
+    const minY = Math.min(ndcA.y, ndcB.y);
+    const maxY = Math.max(ndcA.y, ndcB.y);
+    this.camera.updateMatrixWorld();
+    const projected = new THREE.Vector3();
+    const inside: number[] = [];
+    this.placed.forEach((p, i) => {
+      if (p.parentIndex !== undefined) return;
+      const part = this.catalog.get(p.partId);
+      if (!part) return;
+      // The mesh world position is the part's visual center; project it to NDC.
+      projected.copy(p.mesh.position).project(this.camera);
+      if (projected.z < -1 || projected.z > 1) return; // behind the camera
+      if (
+        projected.x >= minX &&
+        projected.x <= maxX &&
+        projected.y >= minY &&
+        projected.y <= maxY
+      ) {
+        inside.push(i);
+      }
+    });
+    this.selectPart(null);
+    if (inside.length === 0) {
+      this.selectedPlacedIndex = null;
+      this.selectedPlacedExtra = [];
+      return [];
+    }
+    this.selectedPlacedIndex = inside[0]!;
+    this.selectedPlacedExtra = inside.slice(1);
+    return inside;
   }
 
   // --- Internal clipboard (copy / cut / paste / delete) ---
@@ -1086,7 +1173,16 @@ export class BuilderScene {
     if (!view) return false;
     const part = this.catalog.get(view.partId);
     if (!part?.resizable) return false;
-    this.pushHistory();
+    // Coalesce a continuous resize into one undo entry: snapshot history only on
+    // the first resize of a session (or when the target part changed), then skip
+    // it for later ticks of the same part. The debounce (or any other mutating
+    // action) closes the session so the next resize is a fresh undo entry.
+    if (this.resizeSessionIndex !== index) {
+      this.endResizeSession();
+      this.pushHistory();
+      this.resizeSessionIndex = index;
+    }
+    this.armResizeSessionTimer();
     view.size = size;
     this.scene.remove(view.mesh);
     view.mesh = buildPartMesh(part, size);
@@ -1203,6 +1299,30 @@ export class BuilderScene {
     return part ? partFootprint(part) : null;
   }
 
+  // --- Resize gesture session (item #6: coalesce ticks into one undo entry) ---
+
+  /**
+   * Closes the open resize session (if any) so the next resizePlacement starts a
+   * fresh undo entry. Called at the top of every other mutating action and by
+   * the debounce timer, and exposed so tests can simulate the debounce gap
+   * without a real wall-clock wait.
+   */
+  endResizeSession(): void {
+    this.resizeSessionIndex = null;
+    if (this.resizeSessionTimer !== undefined) {
+      clearTimeout(this.resizeSessionTimer);
+      this.resizeSessionTimer = undefined;
+    }
+  }
+
+  /** (Re)starts the idle debounce that auto-closes a resize session. */
+  private armResizeSessionTimer(): void {
+    if (this.resizeSessionTimer !== undefined) clearTimeout(this.resizeSessionTimer);
+    // A non-positive window disables auto-close (tests drive endResizeSession()).
+    if (this.resizeSessionMs <= 0) return;
+    this.resizeSessionTimer = setTimeout(() => this.endResizeSession(), this.resizeSessionMs);
+  }
+
   // --- Undo/redo history ---
 
   /**
@@ -1213,6 +1333,11 @@ export class BuilderScene {
    * doing anything new after an undo discards the redone-forward history.
    */
   private pushHistory(): void {
+    // Any snapshotting action other than a continuing resize closes an open
+    // resize session, so a place/delete/paste/etc. between two resizes splits
+    // them into separate undo entries. resizePlacement sets its session index
+    // AFTER calling pushHistory, so its own snapshot is not undone by this.
+    this.endResizeSession();
     this.undoStack.push(this.toBlueprint('history'));
     this.redoStack.length = 0;
   }
@@ -1225,6 +1350,7 @@ export class BuilderScene {
    * history. Keeps the long-standing public signature the Undo button relies on.
    */
   undo(): void {
+    this.endResizeSession();
     const previous = this.undoStack.pop();
     if (previous === undefined) return;
     this.redoStack.push(this.toBlueprint('history'));
@@ -1233,6 +1359,7 @@ export class BuilderScene {
 
   /** Replays the most recently undone snapshot, if any. */
   redo(): void {
+    this.endResizeSession();
     const next = this.redoStack.pop();
     if (next === undefined) return;
     this.undoStack.push(this.toBlueprint('history'));
@@ -1249,6 +1376,7 @@ export class BuilderScene {
   }
 
   clear(): void {
+    this.endResizeSession();
     for (const p of this.placed) this.scene.remove(p.mesh);
     this.placed.length = 0;
     this.selectedPlacedIndex = null;
@@ -1364,6 +1492,16 @@ export class BuilderScene {
     const part = this.catalog.get(view.partId);
     if (!part) return -1;
     return this.occupiedCells(part, view.cell, view.size).max[2];
+  }
+
+  /**
+   * World-space center of the placement at `index` (its mesh position), or null
+   * for an out-of-range index. Exposed so headless tests can project a part's
+   * center to NDC and build a box-select rectangle around known parts.
+   */
+  placedCenter(index: number): THREE.Vector3 | null {
+    const view = this.placed[index];
+    return view ? view.mesh.position.clone() : null;
   }
 
   /** True if the current build has at least one drivetrain part (drivable). */

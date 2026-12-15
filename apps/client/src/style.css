@@ -352,10 +352,53 @@ body {
   color: #e6e8eb;
 }
 
+/* SolidWorks-style interaction-mode toolbar across the top middle (item #7). */
+.builder-toolbar {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 0.4rem;
+  background: rgb(10 13 18 / 0.85);
+  border: 1px solid #222835;
+  border-radius: 0.4rem;
+  padding: 0.3rem;
+}
+
+.builder-mode {
+  padding: 0.4rem 0.8rem;
+  background: #1a1f29;
+  border: 1px solid #2b3240;
+  border-radius: 0.3rem;
+  color: #e6e8eb;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.builder-mode:hover {
+  border-color: #3b82f6;
+}
+
+.builder-mode.active {
+  background: #1e3a5f;
+  border-color: #3b82f6;
+  color: #93c5fd;
+}
+
+/* Rubber-band rectangle drawn while box-selecting placed parts (item #7). */
+.builder-rubberband {
+  position: absolute;
+  border: 1px solid #3b82f6;
+  background: rgb(59 130 246 / 0.15);
+  pointer-events: none;
+  z-index: 5;
+}
+
 /* Banner shown while a hopper is open for interior placement (throwaway UX). */
 .builder-container-mode {
   position: absolute;
-  top: 1rem;
+  top: 3.6rem;
   left: 50%;
   transform: translateX(-50%);
   background: rgb(120 53 15 / 0.92);

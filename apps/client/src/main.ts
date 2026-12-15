@@ -16,7 +16,7 @@ import rebuiltData from '../../../game-packs/rebuilt-2026/pack.json';
 import reefscapeData from '../../../game-packs/reefscape-2025/pack.json';
 import { SAMPLE_BLUEPRINT } from './sample-robot';
 import { BuilderScene } from './builder/builder-scene';
-import { BuilderUI } from './builder/builder-ui';
+import { BuilderUI, type BuilderMode } from './builder/builder-ui';
 import { DriverCameras } from './render/cameras';
 import { FieldRenderer } from './render/field-renderer';
 import { Hud } from './hud';
@@ -124,6 +124,9 @@ const builderUI = new BuilderUI(app, {
     refreshBuilder();
   },
   onExit: () => exitBuilder(),
+  onModeChange: (m) => {
+    builderMode = m;
+  },
 });
 builderUI.hide();
 
@@ -139,12 +142,35 @@ function refreshBuilder(): void {
 }
 
 let mode: 'drive' | 'build' = 'drive';
+/** Active builder interaction mode, mirrored from the toolbar (item #7). */
+let builderMode: BuilderMode = 'select';
 
-// Pointer handling for the builder: left-drag orbits, click places, wheel zooms.
+/**
+ * Builder pointer handling (item #7). The drag that a press starts is decided
+ * once, on pointerdown, from the button, Alt, and the toolbar mode:
+ *   - Select/Place mode: left = box-select, right = orbit, Alt+right =
+ *     constrained orbit, middle = pan.
+ *   - Rotate mode: left = orbit (right/middle still orbit/pan).
+ *   - Pan mode: left = pan (right/middle still orbit/pan).
+ * A left press that never moves far enough still places/selects/enters on
+ * release in Select/Place mode. Right/middle drags never place. Wheel zooms.
+ */
+type DragKind = 'orbit' | 'orbit-constrained' | 'pan' | 'box-select' | 'click';
+
 const ndc = new THREE.Vector2();
 let dragging = false;
 let dragMoved = false;
+let dragKind: DragKind = 'click';
 let lastPointer = { x: 0, y: 0 };
+// Box-select rubber-band: NDC at press and the current client-space rectangle.
+const boxStartNdc = new THREE.Vector2();
+
+// Rubber-band overlay rectangle, shown only while box-selecting (item #7).
+const rubberBand = document.createElement('div');
+rubberBand.className = 'builder-rubberband';
+rubberBand.style.display = 'none';
+app.appendChild(rubberBand);
+let boxStartClient = { x: 0, y: 0 };
 
 function toNdc(e: PointerEvent): void {
   const rect = view.getBoundingClientRect();
@@ -154,24 +180,68 @@ function toNdc(e: PointerEvent): void {
   );
 }
 
+/** Decides which drag a press begins, from the mouse button and toolbar mode. */
+function dragKindFor(button: number, altKey: boolean): DragKind {
+  if (button === 1) return 'pan'; // middle: always pan
+  if (button === 2) return altKey ? 'orbit-constrained' : 'orbit'; // right: always orbit
+  // Left button: depends on the active toolbar mode.
+  if (builderMode === 'rotate') return 'orbit';
+  if (builderMode === 'pan') return 'pan';
+  return 'box-select'; // Select/Place: a left-drag box-selects
+}
+
+/** Positions the rubber-band div to span the press point and the cursor. */
+function updateRubberBand(clientX: number, clientY: number): void {
+  const left = Math.min(boxStartClient.x, clientX);
+  const top = Math.min(boxStartClient.y, clientY);
+  rubberBand.style.left = `${left}px`;
+  rubberBand.style.top = `${top}px`;
+  rubberBand.style.width = `${Math.abs(clientX - boxStartClient.x)}px`;
+  rubberBand.style.height = `${Math.abs(clientY - boxStartClient.y)}px`;
+}
+
 view.addEventListener('pointerdown', (e) => {
   if (mode !== 'build') return;
   dragging = true;
   dragMoved = false;
+  dragKind = dragKindFor(e.button, e.altKey);
   lastPointer = { x: e.clientX, y: e.clientY };
+  boxStartClient = { x: e.clientX, y: e.clientY };
+  toNdc(e);
+  boxStartNdc.copy(ndc);
+  view.setPointerCapture(e.pointerId);
 });
 view.addEventListener('pointermove', (e) => {
   if (mode !== 'build') return;
   toNdc(e);
-  if (dragging) {
-    const dx = e.clientX - lastPointer.x;
-    const dy = e.clientY - lastPointer.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
-    builder.orbitBy(-dx * 0.01, -dy * 0.01);
-    lastPointer = { x: e.clientX, y: e.clientY };
-  } else {
+  if (!dragging) {
     builder.hover(ndc);
+    return;
   }
+  const dx = e.clientX - lastPointer.x;
+  const dy = e.clientY - lastPointer.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+  switch (dragKind) {
+    case 'orbit':
+      builder.orbitBy(-dx * 0.01, -dy * 0.01);
+      break;
+    case 'orbit-constrained':
+      builder.orbitConstrained(-dx * 0.01, -dy * 0.01);
+      break;
+    case 'pan':
+      // Screen-right is +x, screen-up is +y; drag down should move the view up.
+      builder.panBy(-dx * 0.0015, dy * 0.0015);
+      break;
+    case 'box-select':
+      if (dragMoved) {
+        rubberBand.style.display = 'block';
+        updateRubberBand(e.clientX, e.clientY);
+      }
+      break;
+    case 'click':
+      break;
+  }
+  lastPointer = { x: e.clientX, y: e.clientY };
 });
 /** Clears the palette selection in both the scene and the palette highlight. */
 function deselectPalette(): void {
@@ -181,52 +251,58 @@ function deselectPalette(): void {
 
 view.addEventListener('pointerup', (e) => {
   if (mode !== 'build') return;
-  if (!dragMoved) {
-    toNdc(e);
-    if (builder.activeContainerIndex !== null) {
-      // A hopper is open: clicks drop parts into its interior.
-      const result = builder.tryPlaceInsideCursor(ndc);
-      if (result.ok) refreshBuilder();
-      else builderUI.toast(result.reason);
-    } else if (builder.hasSelectedPart) {
-      // Placement mode: a left-click on the grid places the part. (Deselect is
-      // served by re-clicking the palette item, Esc, and right-click; see the
-      // contextmenu handler below.)
-      const result = builder.tryPlace(ndc);
-      if (result.ok) refreshBuilder();
-      else builderUI.toast(result.reason);
+  if (view.hasPointerCapture(e.pointerId)) view.releasePointerCapture(e.pointerId);
+  const wasBoxSelect = dragKind === 'box-select';
+  rubberBand.style.display = 'none';
+  dragging = false;
+
+  if (dragMoved) {
+    // A real drag happened. In Select/Place mode a left-drag finalizes a
+    // box-select; camera drags (orbit/pan) already applied live in pointermove.
+    if (wasBoxSelect) {
+      toNdc(e);
+      builder.selectInScreenRect(boxStartNdc, ndc);
+    }
+    return;
+  }
+
+  // No drag: a plain click. Only the left button (Select/Place behavior) acts;
+  // a right/middle click that did not drag is ignored (no deselect on
+  // right-click anymore, per item #5).
+  if (e.button !== 0) return;
+  toNdc(e);
+  if (builder.activeContainerIndex !== null) {
+    // A hopper is open: clicks drop parts into its interior.
+    const result = builder.tryPlaceInsideCursor(ndc);
+    if (result.ok) refreshBuilder();
+    else builderUI.toast(result.reason);
+  } else if (builder.hasSelectedPart) {
+    // Placement mode: a left-click on the grid places the part. Deselect is
+    // served by re-clicking the palette item or Esc (item #5).
+    const result = builder.tryPlace(ndc);
+    if (result.ok) refreshBuilder();
+    else builderUI.toast(result.reason);
+  } else {
+    // Nothing selected: clicking a placed hopper enters its interior; clicking
+    // any other placed part selects it; clicking empty space clears any
+    // placed selection.
+    const hit = builder.placedUnderCursor(ndc);
+    if (hit === null) {
+      builder.selectPlaced(null);
+    } else if (builder.isHollowContainer(hit) && builder.enterContainer(hit)) {
+      builder.selectPlaced(null);
+      builderUI.showContainerMode('Hollow hopper');
     } else {
-      // Nothing selected: clicking a placed hopper enters its interior; clicking
-      // any other placed part selects it; clicking empty space clears any
-      // placed selection.
-      const hit = builder.placedUnderCursor(ndc);
-      if (hit === null) {
-        builder.selectPlaced(null);
-      } else if (builder.isHollowContainer(hit) && builder.enterContainer(hit)) {
-        builder.selectPlaced(null);
-        builderUI.showContainerMode('Hollow hopper');
-      } else {
-        builder.selectPlaced(hit);
-      }
+      builder.selectPlaced(hit);
     }
   }
-  dragging = false;
 });
 
-// Right-click is an unambiguous "deselect / click empty to exit" gesture that
-// cannot collide with left-click-to-place: it exits the open container, else
-// clears the placed selection, else deselects the palette part.
+// Suppress the browser context menu so right-drag can orbit the camera (item
+// #7) without a menu popping up. Right-click no longer deselects (item #5).
 view.addEventListener('contextmenu', (e) => {
   if (mode !== 'build') return;
   e.preventDefault();
-  if (builder.activeContainerIndex !== null) {
-    builder.exitContainer();
-    builderUI.showContainerMode(null);
-  } else if (builder.selectedIndex !== null) {
-    builder.selectPlaced(null);
-  } else if (builder.hasSelectedPart) {
-    deselectPalette();
-  }
 });
 
 window.addEventListener('keydown', (e) => {

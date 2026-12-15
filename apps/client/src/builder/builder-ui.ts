@@ -39,6 +39,15 @@ function displayValue(key: keyof Omit<RobotStats, 'roles'>, value: number): stri
   }
 }
 
+/**
+ * The active builder interaction mode (item #7, SolidWorks-style toolbar). In
+ * `select` (the default) a left-click places/selects and left-drag box-selects;
+ * `rotate` and `pan` reassign LEFT-drag to orbit / pan the camera so trackpad
+ * users without extra mouse buttons can still move the view. The direct mouse
+ * gestures (right-drag orbit, middle-drag pan, etc.) work in every mode.
+ */
+export type BuilderMode = 'select' | 'rotate' | 'pan';
+
 export interface BuilderCallbacks {
   /** Selects a palette part for placement, or deselects when passed null. */
   onSelectPart(partId: string | null): void;
@@ -47,6 +56,8 @@ export interface BuilderCallbacks {
   onLoadStarter(): void;
   onResize(size: [number, number, number]): void;
   onExit(): void;
+  /** Notifies the active interaction mode changed (toolbar toggle). */
+  onModeChange?(mode: BuilderMode): void;
 }
 
 export interface BuilderProblem {
@@ -66,6 +77,8 @@ export class BuilderUI {
   private readonly containerEl: HTMLElement;
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   private selectedButton: HTMLButtonElement | null = null;
+  private readonly modeButtons = new Map<BuilderMode, HTMLButtonElement>();
+  private mode: BuilderMode = 'select';
 
   constructor(parent: HTMLElement, cb: BuilderCallbacks) {
     this.root = document.createElement('div');
@@ -147,6 +160,27 @@ export class BuilderUI {
       mk('Drive ▶', cb.onExit),
     );
 
+    // SolidWorks-style mode toolbar across the top middle. Exactly one toggle is
+    // active; clicking one switches the mode and tells main.ts to reassign
+    // left-drag. Select/Place is the default (places parts, box-selects).
+    const toolbar = document.createElement('div');
+    toolbar.className = 'builder-toolbar';
+    const modes: { mode: BuilderMode; label: string; title: string }[] = [
+      { mode: 'select', label: 'Select / Place', title: 'Left-drag box-selects placed parts' },
+      { mode: 'rotate', label: 'Rotate', title: 'Left-drag orbits the camera' },
+      { mode: 'pan', label: 'Pan', title: 'Left-drag pans the view' },
+    ];
+    for (const { mode, label, title } of modes) {
+      const btn = document.createElement('button');
+      btn.className = 'builder-mode';
+      btn.textContent = label;
+      btn.title = title;
+      if (mode === this.mode) btn.classList.add('active');
+      btn.addEventListener('click', () => this.setMode(mode, cb));
+      this.modeButtons.set(mode, btn);
+      toolbar.appendChild(btn);
+    }
+
     // Resize panel for the last placed resizable part. Hidden otherwise.
     this.resizeEl = document.createElement('div');
     this.resizeEl.className = 'builder-resize';
@@ -194,8 +228,21 @@ export class BuilderUI {
     this.containerEl.className = 'builder-container-mode';
     this.containerEl.style.display = 'none';
 
-    this.root.append(palette, stats, actions, this.containerEl, this.toastEl);
+    this.root.append(palette, toolbar, stats, actions, this.containerEl, this.toastEl);
     parent.appendChild(this.root);
+  }
+
+  /** The active interaction mode (select/place by default). */
+  get currentMode(): BuilderMode {
+    return this.mode;
+  }
+
+  /** Switches the active mode, updating the toolbar highlight and notifying. */
+  private setMode(mode: BuilderMode, cb: BuilderCallbacks): void {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    for (const [m, btn] of this.modeButtons) btn.classList.toggle('active', m === mode);
+    cb.onModeChange?.(mode);
   }
 
   private emitResize(cb: BuilderCallbacks): void {
