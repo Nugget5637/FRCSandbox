@@ -730,11 +730,16 @@ export class BuilderScene {
     hopper: PlacedPartView,
     hopperPart: PartDefinition,
   ): void {
-    // Iterate over a snapshot so splicing out dropped children is safe.
-    for (const childView of [...this.placed]) {
-      if (childView.parentIndex !== hopperIndex) continue;
+    // First reposition the children that still fit, and collect the indices of
+    // those that no longer do. We remove the dropped ones in a single pass
+    // afterwards so `parentIndex` pointers stay consistent (removePlacedIndices
+    // re-indexes survivors; a per-child splice here would corrupt later
+    // hoppers' children whose positional parentIndex sits above the drop).
+    const drop: number[] = [];
+    this.placed.forEach((childView, i) => {
+      if (childView.parentIndex !== hopperIndex) return;
       const childPart = this.catalog.get(childView.partId);
-      if (!childPart) continue;
+      if (!childPart) return;
       if (canContain(hopperPart, hopper.size, childPart, childView.cell, childView.size)) {
         childView.mesh.position.copy(
           this.containedWorldPosition(
@@ -746,11 +751,60 @@ export class BuilderScene {
           ),
         );
       } else {
-        this.scene.remove(childView.mesh);
-        const at = this.placed.indexOf(childView);
-        if (at >= 0) this.placed.splice(at, 1);
+        drop.push(i);
+      }
+    });
+    if (drop.length > 0) this.removePlacedIndices(drop);
+  }
+
+  /**
+   * Removes the placed parts at `indices` from the scene and `placed[]`, and
+   * keeps every surviving part's `parentIndex` (a positional index into
+   * `placed[]`) pointing at the same part afterwards. Any part contained by a
+   * removed part is cascade-removed (its parent is gone), transitively.
+   *
+   * `parentIndex` is positional, so a mid-list removal shifts the pointers of
+   * every later part. Both the reflow-drop and undo-orphan paths route through
+   * here so the re-index stays correct even when several parts are removed.
+   * The method returns the new index of the part that was at `keepIndex`, or
+   * -1 if that part was itself removed, so callers can track a moved slot
+   * (e.g. the active container).
+   */
+  private removePlacedIndices(indices: Iterable<number>, keepIndex = -1): number {
+    const toRemove = new Set<number>(indices);
+    // Cascade: a part whose parent is being removed must also be removed.
+    let grew = true;
+    while (grew) {
+      grew = false;
+      this.placed.forEach((p, i) => {
+        if (!toRemove.has(i) && p.parentIndex !== undefined && toRemove.has(p.parentIndex)) {
+          toRemove.add(i);
+          grew = true;
+        }
+      });
+    }
+    // Build an old-index -> new-index map over the survivors (removed -> -1),
+    // then rebuild placed[] and remap each survivor's parentIndex in one pass.
+    const remap: number[] = new Array(this.placed.length).fill(-1);
+    const survivors: PlacedPartView[] = [];
+    this.placed.forEach((p, i) => {
+      if (toRemove.has(i)) {
+        this.scene.remove(p.mesh);
+      } else {
+        remap[i] = survivors.length;
+        survivors.push(p);
+      }
+    });
+    for (const p of survivors) {
+      if (p.parentIndex !== undefined) {
+        // A survivor's parent is also a survivor (children of removed parents
+        // were cascaded above), so the mapped index is always >= 0.
+        p.parentIndex = remap[p.parentIndex] ?? -1;
       }
     }
+    // `placed` is readonly (the reference), so rebuild its contents in place.
+    this.placed.splice(0, this.placed.length, ...survivors);
+    return keepIndex >= 0 ? (remap[keepIndex] ?? -1) : -1;
   }
 
   /** Base size (meters) of a part, for seeding the resize controls. */
@@ -763,25 +817,16 @@ export class BuilderScene {
   undo(): void {
     if (this.placed.length === 0) return;
     const removedIndex = this.placed.length - 1;
-    const last = this.placed.pop();
-    if (!last) return;
-    this.scene.remove(last.mesh);
-    // Containment guard: if the removed part was (or held) an open container,
-    // or if removing it strands any child that still points at it, keep the
-    // placed list and activeContainer consistent. Contents are placed after
-    // their hopper (higher index), so a cascade is only a safety net.
-    if (this.activeContainer === removedIndex) {
-      this.activeContainer = null;
-    }
-    const orphans = this.placed.filter((p) => p.parentIndex === removedIndex);
-    for (const orphan of orphans) {
-      this.scene.remove(orphan.mesh);
-      const at = this.placed.indexOf(orphan);
-      if (at >= 0) this.placed.splice(at, 1);
-    }
-    // After any removal, a stale activeContainer index may no longer be valid.
-    if (this.activeContainer !== null && this.activeContainer >= this.placed.length) {
-      this.activeContainer = null;
+    // Containment guard: removing the tail part cascade-removes any child that
+    // still points at it (contents sit at a higher index than their hopper, so
+    // the tail-only pop normally matches none; this is a safety net). Route
+    // through removePlacedIndices so surviving parts' positional parentIndex
+    // pointers are re-indexed after the removal, and track where the active
+    // container moves to.
+    const keep = this.activeContainer;
+    const movedContainer = this.removePlacedIndices([removedIndex], keep ?? -1);
+    if (keep !== null) {
+      this.activeContainer = movedContainer >= 0 ? movedContainer : null;
     }
   }
 

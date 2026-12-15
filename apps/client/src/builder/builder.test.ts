@@ -321,6 +321,68 @@ describe('BuilderScene', () => {
     expect(b.partCount).toBe(1);
   });
 
+  it('keeps a second hopper child pointing at its own hopper after a reflow drop', () => {
+    // Two hoppers, each with a contained child. placed[] slots:
+    //   0 hopper A, 1 A's child, 2 hopper B, 3 B's child.
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [-8, -8, 0]); // slot 0: hopper A
+    expect(b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok).toBe(true); // slot 1: A's child
+    b.tryPlaceCell('hopper', [8, 8, 0]); // slot 2: hopper B
+    expect(b.tryPlaceInside(2, 'indexer', [0, 0, 0]).ok).toBe(true); // slot 3: B's child
+    expect(b.partCount).toBe(4);
+
+    // Shrink hopper A so its child no longer fits and is dropped. This splices
+    // out slot 1, shifting hopper B to slot 1 and its child to slot 2.
+    expect(b.resizePlacement(0, [0.06, 0.06, 0.06])).toBe(true);
+    expect(b.partCount).toBe(3); // A's child dropped
+
+    const bp = b.toBlueprint('Two');
+    const bChild = bp.placements.find((p) => p.partId === 'indexer');
+    expect(bChild).toBeDefined();
+    // B's child must still resolve to a hopper, not the wrong (shifted) slot.
+    expect(bp.placements[bChild!.parentIndex!]!.partId).toBe('hopper');
+  });
+
+  it('re-indexes surviving parentIndex pointers after an undo cascade removal', () => {
+    // Load a blueprint with two hoppers (each with a child) so the parts sit at
+    // known slots, then undo twice to pop hopper B and its child, and confirm
+    // hopper A's child still points at hopper A.
+    const bp = {
+      formatVersion: 1 as const,
+      name: 'Cascade',
+      placements: [
+        { partId: 'hopper', cell: [-8, -8, 0] as [number, number, number], orientation: 0 }, // 0: A
+        {
+          partId: 'indexer',
+          cell: [0, 0, 0] as [number, number, number],
+          orientation: 0,
+          parentIndex: 0, // A's child
+        },
+        { partId: 'hopper', cell: [8, 8, 0] as [number, number, number], orientation: 0 }, // 2: B
+        {
+          partId: 'indexer',
+          cell: [0, 0, 0] as [number, number, number],
+          orientation: 0,
+          parentIndex: 2, // B's child
+        },
+      ],
+      groups: [],
+    };
+    const b = new BuilderScene(16 / 9);
+    b.loadBlueprint(bp);
+    expect(b.partCount).toBe(4);
+
+    b.undo(); // pops B's child (tail, slot 3)
+    b.undo(); // pops hopper B (slot 2)
+    expect(b.partCount).toBe(2); // hopper A + A's child remain
+
+    const out = b.toBlueprint('Out');
+    const aChild = out.placements.find((p) => p.partId === 'indexer')!;
+    // A's child was slot 1 and stays slot 1; its parentIndex must still be 0.
+    expect(aChild.parentIndex).toBe(0);
+    expect(out.placements[aChild.parentIndex!]!.partId).toBe('hopper');
+  });
+
   it('a resized part occupies a footprint sized to the override', () => {
     const b = new BuilderScene(16 / 9);
     // A big resized plate under the next drop should raise the stack higher than
