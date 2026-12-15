@@ -17,13 +17,19 @@ export const SAMPLE_BLUEPRINT = {
   formatVersion: 1,
   name: 'Drivebase',
   placements: [
-    // Four swerve modules at the corners of a ~22-cell (0.56 m) square. In the
-    // connectivity convention each module's box anchors at its cell and extends
-    // +x/+y, so the corner cells sit inside the belly pan's span below.
-    { partId: 'swerve-module', cell: [0, 0, 0], group: 'drivetrain-1' },
-    { partId: 'swerve-module', cell: [18, 0, 0], group: 'drivetrain-1' },
-    { partId: 'swerve-module', cell: [0, 18, 0], group: 'drivetrain-1' },
-    { partId: 'swerve-module', cell: [18, 18, 0], group: 'drivetrain-1' },
+    // Four swerve modules at the corners of a 12-cell square, straddling the
+    // belly pan below. These cells are chosen so the pan overlaps every module
+    // under BOTH footprint conventions at once: the builder renders a part
+    // centered on its cell (the 22-cell pan at [0,0] spans cells -11..10), while
+    // the sim's connectivity flood-fill anchors a part at its cell and extends
+    // +x/+y (the pan spans cells 0..21). With the modules at these corners each
+    // module box overlaps the pan box by at least 3 cells on each axis in the
+    // builder render, and stays face-adjacent to the pan in the sim, so the pan
+    // visually bridges the four modules and connectivity keeps all five parts.
+    { partId: 'swerve-module', cell: [-2, -2, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [10, -2, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [-2, 10, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [10, 10, 0], group: 'drivetrain-1' },
     // One belly pan spanning the full square (~0.55 m = 22 cells per side), so
     // its footprint overlaps all four modules and holds the base together. It
     // is plain structure with no group.
