@@ -6,31 +6,28 @@
  * Typed loosely and parsed through loadBlueprint() in main.ts, which fills
  * schema defaults like `orientation`.
  *
- * Parts are placed so they all touch (directly or through frame rails), so the
- * drivetrain-connectivity flood-fill keeps every part. A floating part would be
- * dropped from the compiled robot.
+ * This starter is a bare DRIVEBASE: four swerve modules at the corners of a
+ * square frame, bridged by a single "belly pan" (a flat plate resized to span
+ * the square). The pan's footprint overlaps all four modules, so the
+ * drivetrain-connectivity flood-fill keeps every part. Nothing else is placed:
+ * no hopper, intake, or shooter. It is legal to drive (it has a drivetrain) and
+ * nothing more, giving the player a clean base to build on.
  */
 export const SAMPLE_BLUEPRINT = {
   formatVersion: 1,
-  name: 'Sample Shooter',
+  name: 'Drivebase',
   placements: [
-    // A compact chassis: four modules near the corners of a ~27 cm frame, with
-    // frame rails bridging them so the whole base is one connected body.
-    { partId: 'swerve-module', cell: [0, 0, 0] },
-    { partId: 'swerve-module', cell: [6, 0, 0] },
-    { partId: 'swerve-module', cell: [0, 6, 0] },
-    { partId: 'swerve-module', cell: [6, 6, 0] },
-    // Short cross-braces that stay within the chassis footprint (the long 1 m
-    // rail would otherwise stick out past the modules).
-    { partId: 'frame-rail-2x1', cell: [3, 3, 0] },
-    // Mechanisms sit on the chassis, each touching it.
-    { partId: 'roller-intake', cell: [0, 2, 0], group: 'intake-1' },
-    { partId: 'hopper', cell: [1, 1, 0], group: 'transport-1' },
-    { partId: 'flywheel-shooter', cell: [2, 2, 1], group: 'shooter-1' },
+    // Four swerve modules at the corners of a ~22-cell (0.56 m) square. In the
+    // connectivity convention each module's box anchors at its cell and extends
+    // +x/+y, so the corner cells sit inside the belly pan's span below.
+    { partId: 'swerve-module', cell: [0, 0, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [18, 0, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [0, 18, 0], group: 'drivetrain-1' },
+    { partId: 'swerve-module', cell: [18, 18, 0], group: 'drivetrain-1' },
+    // One belly pan spanning the full square (~0.55 m = 22 cells per side), so
+    // its footprint overlaps all four modules and holds the base together. It
+    // is plain structure with no group.
+    { partId: 'plate-flat', cell: [0, 0, 0], size: [0.55, 0.55, 0.02] },
   ],
-  groups: [
-    { id: 'intake-1', role: 'intake', input: 'J' },
-    { id: 'transport-1', role: 'transport' },
-    { id: 'shooter-1', role: 'shooter', input: 'K' },
-  ],
+  groups: [{ id: 'drivetrain-1', role: 'drivetrain' }],
 };
