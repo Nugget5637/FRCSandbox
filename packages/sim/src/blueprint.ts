@@ -17,6 +17,14 @@ import type { RobotSpec } from './robot';
 
 export const CELL_SIZE = 0.0254; // 1 inch per cell
 
+/**
+ * Fraction of a hollow part's smaller horizontal dimension used as wall
+ * thickness. Mirrors the builder-scene hollow-hopper mesh (4 walls + floor at
+ * ~min(x,y)*0.08), so the interior volume the engine computes matches what the
+ * player sees. Shared so the two stay in lockstep.
+ */
+export const HOPPER_WALL_FRACTION = 0.08;
+
 const PlacementSchema = z.object({
   partId: z.string(),
   /** Integer grid cell of the part's origin. */
@@ -31,6 +39,18 @@ const PlacementSchema = z.object({
    * catalog does not mark resizable.
    */
   size: z.tuple([z.number().positive(), z.number().positive(), z.number().positive()]).optional(),
+  /**
+   * If set, this placement lives INSIDE the hollow part at placements[parentIndex]
+   * (a hopper). Its `cell` is then interpreted in the HOPPER's LOCAL interior
+   * frame: origin at the hopper interior floor corner (inside the walls), in the
+   * same integer-cell units (CELL_SIZE), not the world build grid.
+   *
+   * Placements stay FLAT (no nested contents[]) so existing flat iteration over
+   * counts/roles/maxCount/groups keeps working and the builder's flat
+   * PlacedPartView[] still maps 1:1. Emit only when present (never undefined) to
+   * satisfy exactOptionalPropertyTypes.
+   */
+  parentIndex: z.number().int().nonnegative().optional(),
 });
 export type Placement = z.output<typeof PlacementSchema>;
 
@@ -92,6 +112,51 @@ export function validateBlueprint(
   if (!hasDrivetrain) {
     problems.push({ severity: 'error', message: 'Add a drivetrain part so the robot can move.' });
   }
+
+  // Containment errors: a parentIndex must point to a hollow part that physically
+  // fits the child in its interior, with no two siblings overlapping.
+  blueprint.placements.forEach((placement, index) => {
+    if (placement.parentIndex === undefined) return;
+    const child = catalog.get(placement.partId);
+    if (!child) return;
+    const parentPlacement = blueprint.placements[placement.parentIndex];
+    const parent = parentPlacement ? catalog.get(parentPlacement.partId) : undefined;
+    if (!parentPlacement || !parent) {
+      problems.push({
+        severity: 'error',
+        message: `${child.name} points at a missing container.`,
+      });
+      return;
+    }
+    if (!parent.hollow) {
+      problems.push({
+        severity: 'error',
+        message: `${child.name} can only go inside a hollow part like a hopper.`,
+      });
+      return;
+    }
+    if (!canContain(parent, parentPlacement.size, child, placement.cell, placement.size)) {
+      problems.push({
+        severity: 'error',
+        message: `${child.name} does not fit inside ${parent.name}.`,
+      });
+      return;
+    }
+    // Interior sibling overlap: other children of the same parent.
+    const box = childInteriorBox(child, placement.cell, placement.size);
+    const overlaps = blueprint.placements.some((other, j) => {
+      if (j === index || other.parentIndex !== placement.parentIndex) return false;
+      const otherPart = catalog.get(other.partId);
+      if (!otherPart) return false;
+      return boxesOverlap(box, childInteriorBox(otherPart, other.cell, other.size));
+    });
+    if (overlaps) {
+      problems.push({
+        severity: 'error',
+        message: `${child.name} overlaps another part inside ${parent.name}.`,
+      });
+    }
+  });
 
   for (const [partId, count] of counts) {
     const part = catalog.get(partId);
@@ -164,13 +229,19 @@ export function connectedPlacementIndices(
   catalog: Map<string, PartDefinition>,
 ): Set<number> {
   const parts = blueprint.placements.map((p) => catalog.get(p.partId));
+  // Face-adjacency boxes only for world-grid (non-contained) parts. A contained
+  // part's cell is in its hopper's LOCAL frame, so running adjacency against the
+  // world grid would wrongly flag it floating or overlapping its own hopper.
   const boxes = blueprint.placements.map((p, i) => {
     const part = parts[i];
-    return part ? cellBox(part, p.cell, p.size) : null;
+    if (!part || p.parentIndex !== undefined) return null;
+    return cellBox(part, p.cell, p.size);
   });
   const seeds = blueprint.placements
     .map((_, i) => i)
-    .filter((i) => parts[i]?.role === 'drivetrain');
+    .filter(
+      (i) => parts[i]?.role === 'drivetrain' && blueprint.placements[i]!.parentIndex === undefined,
+    );
 
   const connected = new Set<number>(seeds);
   const stack = [...seeds];
@@ -183,6 +254,21 @@ export function connectedPlacementIndices(
       if (boxesAdjacent(bi, boxes[j]!)) {
         connected.add(j);
         stack.push(j);
+      }
+    });
+  }
+
+  // A contained part is connected iff its parent is connected. Iterate to a
+  // fixed point to cover chains (nesting hoppers is disallowed, but this stays
+  // correct regardless of placement order).
+  let changed = true;
+  while (changed) {
+    changed = false;
+    blueprint.placements.forEach((p, i) => {
+      if (connected.has(i) || p.parentIndex === undefined) return;
+      if (connected.has(p.parentIndex)) {
+        connected.add(i);
+        changed = true;
       }
     });
   }
@@ -202,6 +288,99 @@ function partFootprint(
     case 'cylinder':
       return [part.shape.radius * 2, part.shape.length, part.shape.radius * 2];
   }
+}
+
+/** Footprint of a part in integer cells (at least 1 per axis). */
+function footprintCells(
+  part: PartDefinition,
+  size?: readonly [number, number, number],
+): [number, number, number] {
+  const [fx, fy, fz] = partFootprint(part, size);
+  return [
+    Math.max(1, Math.round(fx / CELL_SIZE)),
+    Math.max(1, Math.round(fy / CELL_SIZE)),
+    Math.max(1, Math.round(fz / CELL_SIZE)),
+  ];
+}
+
+/**
+ * Interior volume of a hollow part (hopper), in LOCAL cells. The interior is
+ * the parent footprint minus wall thickness on each horizontal side and the
+ * floor below, matching the builder-scene mesh. `min` is the floor corner where
+ * a contained part's local cell [0,0,0] sits; `max` is inclusive.
+ */
+export function hopperInterior(
+  part: PartDefinition,
+  size?: readonly [number, number, number],
+): { min: [number, number, number]; max: [number, number, number] } {
+  const [fx, fy] = partFootprint(part, size);
+  const [cx, cy, cz] = footprintCells(part, size);
+  const wall = Math.max(1, Math.round((Math.min(fx, fy) * HOPPER_WALL_FRACTION) / CELL_SIZE));
+  const ix = Math.max(0, cx - 2 * wall);
+  const iy = Math.max(0, cy - 2 * wall);
+  const iz = Math.max(0, cz - wall); // floor only, open top
+  return { min: [0, 0, 0], max: [ix - 1, iy - 1, iz - 1] };
+}
+
+/** Local cell box (inclusive) of a contained child at its local cell. */
+function childInteriorBox(
+  child: PartDefinition,
+  localCell: readonly [number, number, number],
+  size?: readonly [number, number, number],
+): { min: [number, number, number]; max: [number, number, number] } {
+  const [cx, cy, cz] = footprintCells(child, size);
+  return {
+    min: [localCell[0], localCell[1], localCell[2]],
+    max: [localCell[0] + cx - 1, localCell[1] + cy - 1, localCell[2] + cz - 1],
+  };
+}
+
+/** True if two inclusive cell boxes intersect on all three axes. */
+function boxesOverlap(
+  a: { min: readonly number[]; max: readonly number[] },
+  b: { min: readonly number[]; max: readonly number[] },
+): boolean {
+  return (
+    a.min[0]! <= b.max[0]! &&
+    a.max[0]! >= b.min[0]! &&
+    a.min[1]! <= b.max[1]! &&
+    a.max[1]! >= b.min[1]! &&
+    a.min[2]! <= b.max[2]! &&
+    a.max[2]! >= b.min[2]!
+  );
+}
+
+/** A role or kind of part that may NOT be placed inside a hopper. */
+function isIllegalInteriorChild(child: PartDefinition): boolean {
+  return child.role === 'drivetrain' || child.role === 'shooter' || child.hollow;
+}
+
+/**
+ * Whether `child` (at `childCell`, in the parent's local interior frame) may be
+ * contained by `parent`. Rules: the parent must be hollow; the child must not be
+ * a drivetrain, shooter, or another hollow part; and the child's footprint must
+ * fit entirely within the parent's interior volume (footprint minus walls).
+ */
+export function canContain(
+  parentPart: PartDefinition,
+  parentSize: readonly [number, number, number] | undefined,
+  childPart: PartDefinition,
+  childCell: readonly [number, number, number],
+  childSize?: readonly [number, number, number],
+): boolean {
+  if (!parentPart.hollow) return false;
+  if (isIllegalInteriorChild(childPart)) return false;
+  const interior = hopperInterior(parentPart, parentSize);
+  if (interior.max[0] < 0 || interior.max[1] < 0 || interior.max[2] < 0) return false;
+  const box = childInteriorBox(childPart, childCell, childSize);
+  return (
+    box.min[0] >= interior.min[0] &&
+    box.min[1] >= interior.min[1] &&
+    box.min[2] >= interior.min[2] &&
+    box.max[0] <= interior.max[0] &&
+    box.max[1] <= interior.max[1] &&
+    box.max[2] <= interior.max[2]
+  );
 }
 
 /** Mass of a placement, scaled by its size override relative to the base size. */
@@ -257,20 +436,24 @@ export function compileBlueprint(
     // A resized hopper's capacity scales with its volume relative to the base.
     const baseVol = base[0] * base[1] * base[2] || 1;
     const sizeScale = placement.size && part.resizable ? (fx * fy * fz) / baseVol : 1;
-    const [cx, cy, cz] = placement.cell;
-    const originX = cx * CELL_SIZE;
-    const originY = cy * CELL_SIZE;
-    const originZ = cz * CELL_SIZE;
-    bounds.min = [
-      Math.min(bounds.min[0], originX),
-      Math.min(bounds.min[1], originY),
-      Math.min(bounds.min[2], originZ),
-    ];
-    bounds.max = [
-      Math.max(bounds.max[0], originX + fx),
-      Math.max(bounds.max[1], originY + fy),
-      Math.max(bounds.max[2], originZ + fz),
-    ];
+    // Contained parts live inside their hopper, so they do not expand the robot's
+    // outer bounding box; the hopper itself already contributes those bounds.
+    if (placement.parentIndex === undefined) {
+      const [cx, cy, cz] = placement.cell;
+      const originX = cx * CELL_SIZE;
+      const originY = cy * CELL_SIZE;
+      const originZ = cz * CELL_SIZE;
+      bounds.min = [
+        Math.min(bounds.min[0], originX),
+        Math.min(bounds.min[1], originY),
+        Math.min(bounds.min[2], originZ),
+      ];
+      bounds.max = [
+        Math.max(bounds.max[0], originX + fx),
+        Math.max(bounds.max[1], originY + fy),
+        Math.max(bounds.max[2], originZ + fz),
+      ];
+    }
 
     switch (part.role) {
       case 'drivetrain':

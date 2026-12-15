@@ -177,11 +177,32 @@ view.addEventListener('pointerup', (e) => {
   if (mode !== 'build') return;
   if (!dragMoved) {
     toNdc(e);
-    const result = builder.tryPlace(ndc);
-    if (result.ok) refreshBuilder();
-    else builderUI.toast(result.reason);
+    if (builder.activeContainerIndex !== null) {
+      // A hopper is open: clicks drop parts into its interior.
+      const result = builder.tryPlaceInsideCursor(ndc);
+      if (result.ok) refreshBuilder();
+      else builderUI.toast(result.reason);
+    } else if (!builder.hasSelectedPart) {
+      // No part chosen: clicking a hopper opens it for interior placement.
+      const container = builder.containerUnderCursor(ndc);
+      if (container !== null && builder.enterContainer(container)) {
+        builderUI.showContainerMode('Hollow hopper');
+      }
+    } else {
+      const result = builder.tryPlace(ndc);
+      if (result.ok) refreshBuilder();
+      else builderUI.toast(result.reason);
+    }
   }
   dragging = false;
+});
+
+window.addEventListener('keydown', (e) => {
+  if (mode !== 'build') return;
+  if (e.code === 'Escape' && builder.activeContainerIndex !== null) {
+    builder.exitContainer();
+    builderUI.showContainerMode(null);
+  }
 });
 view.addEventListener('wheel', (e) => {
   if (mode !== 'build') return;

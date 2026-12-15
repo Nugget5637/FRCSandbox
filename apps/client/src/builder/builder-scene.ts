@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import {
   CELL_SIZE,
+  HOPPER_WALL_FRACTION,
+  canContain,
+  hopperInterior,
   starterCatalog,
   type PartDefinition,
   type RobotBlueprint,
@@ -42,6 +45,11 @@ export interface PlacedPartView {
   group?: string;
   /** Per-placement size override in meters, for resizable parts. */
   size?: [number, number, number];
+  /**
+   * Index into the placed list of the hopper this part lives inside. When set,
+   * `cell` is in that hopper's LOCAL interior frame (cells), not the world grid.
+   */
+  parentIndex?: number;
   mesh: THREE.Mesh;
 }
 
@@ -122,8 +130,9 @@ function buildPartMesh(part: PartDefinition, size?: [number, number, number]): T
     }
     case 'transport': {
       if (part.hollow) {
-        const t = Math.min(x, y) * 0.08;
-        const mat = lambert(color, { transparent: true, opacity: 0.85 });
+        const t = Math.min(x, y) * HOPPER_WALL_FRACTION;
+        // Open-topped and translucent so contained modules are visible inside.
+        const mat = lambert(color, { transparent: true, opacity: 0.45 });
         const wall = (w: number, h: number, px: number, py: number) => {
           const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, z), mat);
           m.position.set(px, py, 0);
@@ -203,6 +212,8 @@ export class BuilderScene {
   private readonly groundPlane: THREE.Mesh;
   private ghost: THREE.Mesh | null = null;
   private selectedPartId: string | null = null;
+  /** Index of the hopper currently open for interior placement, if any. */
+  private activeContainer: number | null = null;
 
   // Orbit state.
   private orbit = { theta: Math.PI / 4, phi: Math.PI / 3.2, radius: 2.2 };
@@ -265,6 +276,11 @@ export class BuilderScene {
     );
     this.camera.up.set(0, 0, 1);
     this.camera.lookAt(this.target);
+  }
+
+  /** True if a palette part is currently selected for placement. */
+  get hasSelectedPart(): boolean {
+    return this.selectedPartId !== null;
   }
 
   selectPart(partId: string | null): void {
@@ -365,6 +381,37 @@ export class BuilderScene {
   }
 
   /**
+   * World-space center of a contained child, given its local interior cell and
+   * its parent hopper. The child sits on the hopper interior floor corner, then
+   * offset by its local cell; it is centered on its own footprint in x/y and
+   * rests its base at the local cell's z, mirroring world-grid placement.
+   */
+  private containedWorldPosition(
+    parent: PlacedPartView,
+    parentPart: PartDefinition,
+    child: PartDefinition,
+    localCell: [number, number, number],
+    childSize?: [number, number, number],
+  ): THREE.Vector3 {
+    const [px, py, pz] = partFootprint(parentPart, parent.size);
+    const wall = Math.min(px, py) * HOPPER_WALL_FRACTION;
+    const [cfx, cfy, cfz] = partFootprint(child, childSize);
+    // Parent mesh center in world.
+    const parentCenterX = parent.cell[0] * CELL_SIZE;
+    const parentCenterY = parent.cell[1] * CELL_SIZE;
+    const parentCenterZ = this.dropZ(parentPart, parent.cell, parent.size);
+    // Interior floor corner (inside walls, on top of floor).
+    const floorCornerX = parentCenterX - px / 2 + wall;
+    const floorCornerY = parentCenterY - py / 2 + wall;
+    const floorBottomZ = parentCenterZ - pz / 2 + wall;
+    return new THREE.Vector3(
+      floorCornerX + (localCell[0] + cfx / CELL_SIZE / 2) * CELL_SIZE,
+      floorCornerY + (localCell[1] + cfy / CELL_SIZE / 2) * CELL_SIZE,
+      floorBottomZ + localCell[2] * CELL_SIZE + cfz / 2,
+    );
+  }
+
+  /**
    * Tries to place the selected part at the cursor. Returns a result with a
    * reason when it fails, so the UI can show why (off-grid, overlap, at limit).
    */
@@ -444,6 +491,181 @@ export class BuilderScene {
     this.placed.push(view);
   }
 
+  // --- Interior placement (parts inside a hollow hopper) ---
+
+  /**
+   * Enters "place inside this hopper" mode for the placement at `index` (must be
+   * a hollow part). Returns false if that placement is not a container. While
+   * active, tryPlaceInside drops parts into the hopper's local interior frame.
+   */
+  enterContainer(index: number): boolean {
+    const target = this.placed[index];
+    if (!target) return false;
+    const part = this.catalog.get(target.partId);
+    if (!part?.hollow) return false;
+    this.activeContainer = index;
+    return true;
+  }
+
+  /** Leaves interior-placement mode. */
+  exitContainer(): void {
+    this.activeContainer = null;
+  }
+
+  /** The active container index, or null. */
+  get activeContainerIndex(): number | null {
+    return this.activeContainer;
+  }
+
+  /** The hollow placement under the cursor, for click-to-enter, or null. */
+  containerUnderCursor(ndc: THREE.Vector2): number | null {
+    const cell = this.cellUnderCursor(ndc);
+    if (!cell) return null;
+    const probe = { min: [cell[0], cell[1]], max: [cell[0], cell[1]] };
+    let found: number | null = null;
+    let bestTop = -Infinity;
+    this.placed.forEach((p, i) => {
+      const part = this.catalog.get(p.partId);
+      if (!part?.hollow || p.parentIndex !== undefined) return;
+      const b = this.occupiedCells(part, p.cell, p.size);
+      const hit =
+        probe.min[0]! <= b.max[0] &&
+        probe.max[0]! >= b.min[0] &&
+        probe.min[1]! <= b.max[1] &&
+        probe.max[1]! >= b.min[1];
+      if (hit && b.max[2] > bestTop) {
+        bestTop = b.max[2];
+        found = i;
+      }
+    });
+    return found;
+  }
+
+  /** Local-interior cell under the cursor for the active container, or null. */
+  private interiorCellUnderCursor(ndc: THREE.Vector2): [number, number, number] | null {
+    if (this.activeContainer === null) return null;
+    const parent = this.placed[this.activeContainer];
+    if (!parent) return null;
+    const parentPart = this.catalog.get(parent.partId);
+    if (!parentPart?.hollow) return null;
+    const cell = this.cellUnderCursor(ndc);
+    if (!cell) return null;
+    const [px, py] = partFootprint(parentPart, parent.size);
+    const wall = Math.min(px, py) * HOPPER_WALL_FRACTION;
+    // Floor corner in world (x/y), then back out to a local cell index.
+    const floorCornerX = parent.cell[0] * CELL_SIZE - px / 2 + wall;
+    const floorCornerY = parent.cell[1] * CELL_SIZE - py / 2 + wall;
+    const lx = Math.round((cell[0] * CELL_SIZE - floorCornerX) / CELL_SIZE);
+    const ly = Math.round((cell[1] * CELL_SIZE - floorCornerY) / CELL_SIZE);
+    return [lx, ly, 0];
+  }
+
+  /** The lowest free local-z for a child at a local x/y, stacking over siblings. */
+  private interiorStackHeight(
+    parentIndex: number,
+    child: PartDefinition,
+    localCell: [number, number, number],
+    size?: [number, number, number],
+  ): number {
+    const probe = this.interiorCellBox(child, [localCell[0], localCell[1], 0], size);
+    let top = 0;
+    this.placed.forEach((p) => {
+      if (p.parentIndex !== parentIndex) return;
+      const sib = this.catalog.get(p.partId);
+      if (!sib) return;
+      const b = this.interiorCellBox(sib, p.cell, p.size);
+      const xy =
+        probe.min[0] <= b.max[0] &&
+        probe.max[0] >= b.min[0] &&
+        probe.min[1] <= b.max[1] &&
+        probe.max[1] >= b.min[1];
+      if (xy) top = Math.max(top, b.max[2] + 1);
+    });
+    return top;
+  }
+
+  /** Inclusive local-cell box of a contained part (local frame, origin corner). */
+  private interiorCellBox(
+    part: PartDefinition,
+    localCell: [number, number, number],
+    size?: [number, number, number],
+  ): { min: [number, number, number]; max: [number, number, number] } {
+    const [fx, fy, fz] = partFootprint(part, size);
+    const cx = Math.max(1, Math.round(fx / CELL_SIZE));
+    const cy = Math.max(1, Math.round(fy / CELL_SIZE));
+    const cz = Math.max(1, Math.round(fz / CELL_SIZE));
+    return {
+      min: [localCell[0], localCell[1], localCell[2]],
+      max: [localCell[0] + cx - 1, localCell[1] + cy - 1, localCell[2] + cz - 1],
+    };
+  }
+
+  /** Places the selected part inside the active container at the cursor. */
+  tryPlaceInsideCursor(ndc: THREE.Vector2): { ok: true } | { ok: false; reason: string } {
+    if (this.activeContainer === null) return { ok: false, reason: 'No container is open.' };
+    if (!this.selectedPartId) return { ok: false, reason: 'Pick a part first.' };
+    const local = this.interiorCellUnderCursor(ndc);
+    if (!local) return { ok: false, reason: 'Point inside the hopper.' };
+    return this.tryPlaceInside(this.activeContainer, this.selectedPartId, local);
+  }
+
+  /**
+   * Places `childPartId` inside the hopper at `parentIndex`, at a local interior
+   * cell. Runs the sim containment fits-check and an interior overlap check, and
+   * auto-stacks over sibling contents. Returns a reason on failure.
+   */
+  tryPlaceInside(
+    parentIndex: number,
+    childPartId: string,
+    localCell: [number, number, number],
+  ): { ok: true } | { ok: false; reason: string } {
+    const parent = this.placed[parentIndex];
+    if (!parent) return { ok: false, reason: 'Container not found.' };
+    const parentPart = this.catalog.get(parent.partId);
+    if (!parentPart?.hollow) return { ok: false, reason: 'That part is not a container.' };
+    const child = this.catalog.get(childPartId);
+    if (!child) return { ok: false, reason: 'Unknown part.' };
+
+    // Stack over any siblings already under this local x/y footprint.
+    const stackZ = this.interiorStackHeight(parentIndex, child, localCell);
+    const placedCell: [number, number, number] = [localCell[0], localCell[1], stackZ];
+
+    if (!canContain(parentPart, parent.size, child, placedCell)) {
+      return { ok: false, reason: `${child.name} won't fit inside ${parentPart.name}.` };
+    }
+    // Interior overlap with siblings (same parent) on all three axes.
+    const box = this.interiorCellBox(child, placedCell);
+    const overlap = this.placed.some((p) => {
+      if (p.parentIndex !== parentIndex) return false;
+      const sib = this.catalog.get(p.partId);
+      if (!sib) return false;
+      const b = this.interiorCellBox(sib, p.cell, p.size);
+      return (
+        box.min[0] <= b.max[0] &&
+        box.max[0] >= b.min[0] &&
+        box.min[1] <= b.max[1] &&
+        box.max[1] >= b.min[1] &&
+        box.min[2] <= b.max[2] &&
+        box.max[2] >= b.min[2]
+      );
+    });
+    if (overlap) return { ok: false, reason: `${child.name} overlaps another part inside.` };
+
+    const mesh = buildPartMesh(child);
+    mesh.position.copy(
+      this.containedWorldPosition(parent, parentPart, child, placedCell, undefined),
+    );
+    this.scene.add(mesh);
+    this.placed.push({
+      partId: child.id,
+      cell: placedCell,
+      orientation: 0,
+      parentIndex,
+      mesh,
+    });
+    return { ok: true };
+  }
+
   /** The most recently placed part, the target of raise/lower/resize. */
   get lastPlaced(): PlacedPartView | undefined {
     return this.placed[this.placed.length - 1];
@@ -506,13 +728,27 @@ export class BuilderScene {
   /** Replaces the current build with the parts from a blueprint. */
   loadBlueprint(blueprint: RobotBlueprint): void {
     this.clear();
-    for (const placement of blueprint.placements) {
+    this.activeContainer = null;
+    // Keep index parity with the blueprint so parentIndex stays valid. Push a
+    // null slot for any part the catalog doesn't know, so later indices align.
+    blueprint.placements.forEach((placement) => {
       const part = this.catalog.get(placement.partId);
-      if (!part) continue;
+      if (!part) return;
       const size = placement.size as [number, number, number] | undefined;
-      const mesh = buildPartMesh(part, size);
       const cell = placement.cell;
-      mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell, size));
+      const mesh = buildPartMesh(part, size);
+      if (placement.parentIndex !== undefined) {
+        // Contained: position inside the parent hopper (which precedes it).
+        const parent = this.placed[placement.parentIndex];
+        const parentPart = parent ? this.catalog.get(parent.partId) : undefined;
+        if (parent && parentPart) {
+          mesh.position.copy(this.containedWorldPosition(parent, parentPart, part, cell, size));
+        } else {
+          mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell, size));
+        }
+      } else {
+        mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell, size));
+      }
       this.scene.add(mesh);
       const view: PlacedPartView = {
         partId: part.id,
@@ -522,8 +758,9 @@ export class BuilderScene {
       };
       if (placement.group) view.group = placement.group;
       if (size) view.size = size;
+      if (placement.parentIndex !== undefined) view.parentIndex = placement.parentIndex;
       this.placed.push(view);
-    }
+    });
   }
 
   /**
@@ -558,6 +795,7 @@ export class BuilderScene {
         orientation: p.orientation,
         ...(p.group ? { group: p.group } : {}),
         ...(p.size ? { size: p.size } : {}),
+        ...(p.parentIndex !== undefined ? { parentIndex: p.parentIndex } : {}),
       })),
       groups: [...groups].map(([id, role]) => ({ id, role }) as RobotBlueprint['groups'][number]),
     };

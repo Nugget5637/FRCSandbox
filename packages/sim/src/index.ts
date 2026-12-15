@@ -61,9 +61,12 @@ export {
 export {
   BlueprintError,
   CELL_SIZE,
+  HOPPER_WALL_FRACTION,
   RobotBlueprintSchema,
+  canContain,
   compileBlueprint,
   connectedPlacementIndices,
+  hopperInterior,
   loadBlueprint,
   validateBlueprint,
   type BlueprintProblem,

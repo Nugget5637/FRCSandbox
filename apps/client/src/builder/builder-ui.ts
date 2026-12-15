@@ -62,6 +62,7 @@ export class BuilderUI {
   private readonly resizeInputs: Record<'x' | 'y' | 'z', HTMLInputElement> = {} as never;
   private readonly resizeReadouts: Record<'x' | 'y' | 'z', HTMLElement> = {} as never;
   private readonly toastEl: HTMLElement;
+  private readonly containerEl: HTMLElement;
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   private selectedButton: HTMLButtonElement | null = null;
 
@@ -179,7 +180,12 @@ export class BuilderUI {
     this.toastEl.className = 'builder-toast';
     this.toastEl.style.display = 'none';
 
-    this.root.append(palette, stats, actions, this.toastEl);
+    // Interior-placement banner, shown when a hopper is open as a container.
+    this.containerEl = document.createElement('div');
+    this.containerEl.className = 'builder-container-mode';
+    this.containerEl.style.display = 'none';
+
+    this.root.append(palette, stats, actions, this.containerEl, this.toastEl);
     parent.appendChild(this.root);
   }
 
@@ -204,6 +210,17 @@ export class BuilderUI {
       this.resizeInputs[axis].value = String(cm);
       this.resizeReadouts[axis].textContent = String(cm);
     });
+  }
+
+  /** Shows or hides the "placing inside a hopper" banner. */
+  showContainerMode(label: string | null): void {
+    if (!label) {
+      this.containerEl.style.display = 'none';
+      this.containerEl.textContent = '';
+      return;
+    }
+    this.containerEl.style.display = 'block';
+    this.containerEl.textContent = `Placing inside: ${label} — click interior cells; Esc to exit`;
   }
 
   /** Shows a brief message, e.g. why a placement was rejected. */

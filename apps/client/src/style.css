@@ -351,3 +351,18 @@ body {
   text-align: right;
   color: #e6e8eb;
 }
+
+/* Banner shown while a hopper is open for interior placement (throwaway UX). */
+.builder-container-mode {
+  position: absolute;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgb(120 53 15 / 0.92);
+  color: #fef3c7;
+  border: 1px solid #f59e0b;
+  border-radius: 0.3rem;
+  padding: 0.45rem 0.9rem;
+  font-size: 0.8rem;
+  pointer-events: none;
+}

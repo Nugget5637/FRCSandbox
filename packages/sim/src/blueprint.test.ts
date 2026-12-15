@@ -3,7 +3,10 @@ import { CatalogError, loadCatalog, starterCatalog, STARTER_CATALOG } from './ca
 import {
   BlueprintError,
   CELL_SIZE,
+  canContain,
   compileBlueprint,
+  connectedPlacementIndices,
+  hopperInterior,
   loadBlueprint,
   validateBlueprint,
 } from './blueprint';
@@ -234,5 +237,172 @@ describe('compileBlueprint', () => {
     sim.step({ b1: { drive: { x: 1, y: 0 }, rotate: 0, intake: false, release: false } });
     expect(sim.snapshot().robots[0]!.velocity.x).toBeGreaterThan(0);
     sim.dispose();
+  });
+});
+
+describe('hopper containment', () => {
+  const cat = starterCatalog();
+  const hopper = cat.get('hopper')!;
+  const indexer = cat.get('indexer')!;
+  const swerve = cat.get('swerve-module')!;
+  const shooter = cat.get('flywheel-shooter')!;
+
+  it('accepts a contained indexer that fits the hopper interior', () => {
+    // The base hopper (0.5x0.5x0.4) has a sizeable interior; an indexer fits.
+    const interior = hopperInterior(hopper);
+    expect(interior.max[0]).toBeGreaterThanOrEqual(0);
+    expect(canContain(hopper, undefined, indexer, [0, 0, 0])).toBe(true);
+  });
+
+  it('rejects an oversize child and illegal interior parts', () => {
+    // Way outside the interior bounds.
+    expect(canContain(hopper, undefined, indexer, [100, 0, 0])).toBe(false);
+    // Drivetrain, shooter, and another hopper may never be contained.
+    expect(canContain(hopper, undefined, swerve, [0, 0, 0])).toBe(false);
+    expect(canContain(hopper, undefined, shooter, [0, 0, 0])).toBe(false);
+    expect(canContain(hopper, undefined, hopper, [0, 0, 0])).toBe(false);
+    // A non-hollow parent can never contain anything.
+    expect(canContain(indexer, undefined, indexer, [0, 0, 0])).toBe(false);
+  });
+
+  it('counts a contained part connected via its parent, not floating or overlapping', () => {
+    const bp = loadBlueprint({
+      formatVersion: 1,
+      name: 'Contained',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'hopper', cell: [0, 2, 0] }, // adjacent to the module -> connected
+        { partId: 'indexer', cell: [0, 0, 0], parentIndex: 1 }, // inside the hopper
+      ],
+      groups: [],
+    });
+    const connected = connectedPlacementIndices(bp, cat);
+    expect(connected.has(1)).toBe(true); // hopper connected to the module
+    expect(connected.has(2)).toBe(true); // indexer connected via its hopper
+    // The contained indexer must not be flagged as floating.
+    const problems = validateBlueprint(bp, cat);
+    expect(problems.some((p) => /not attached/.test(p.message))).toBe(false);
+    expect(problems.some((p) => p.severity === 'error')).toBe(false);
+  });
+
+  it('reports an error for an oversize or illegal contained part', () => {
+    const tooBig = loadBlueprint({
+      formatVersion: 1,
+      name: 'TooBig',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'hopper', cell: [0, 2, 0] },
+        { partId: 'indexer', cell: [50, 0, 0], parentIndex: 1 },
+      ],
+      groups: [],
+    });
+    expect(validateBlueprint(tooBig, cat).some((p) => /does not fit/.test(p.message))).toBe(true);
+
+    const illegal = loadBlueprint({
+      formatVersion: 1,
+      name: 'Illegal',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'hopper', cell: [0, 2, 0] },
+        { partId: 'flywheel-shooter', cell: [0, 0, 0], parentIndex: 1 },
+      ],
+      groups: [],
+    });
+    expect(validateBlueprint(illegal, cat).some((p) => /does not fit/.test(p.message))).toBe(true);
+
+    const notHollow = loadBlueprint({
+      formatVersion: 1,
+      name: 'NotHollow',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'indexer', cell: [0, 2, 0], parentIndex: 0 }, // parent is a swerve
+      ],
+      groups: [],
+    });
+    expect(validateBlueprint(notHollow, cat).some((p) => /hollow/.test(p.message))).toBe(true);
+  });
+
+  it('flags two interior siblings that overlap', () => {
+    const bp = loadBlueprint({
+      formatVersion: 1,
+      name: 'Overlap',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'hopper', cell: [0, 2, 0] },
+        { partId: 'indexer', cell: [0, 0, 0], parentIndex: 1 },
+        { partId: 'indexer', cell: [0, 0, 0], parentIndex: 1 }, // same spot -> overlap
+      ],
+      groups: [],
+    });
+    expect(validateBlueprint(bp, cat).some((p) => /overlaps/.test(p.message))).toBe(true);
+  });
+
+  it('includes a contained part role, mass, and capacity exactly once', () => {
+    const withIndexer = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'WithIndexer',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0] },
+          { partId: 'indexer', cell: [0, 0, 0], parentIndex: 1 },
+        ],
+        groups: [],
+      }),
+    );
+    const noIndexer = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'NoIndexer',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0] },
+        ],
+        groups: [],
+      }),
+    );
+    // Capacity gains exactly the indexer's 3, counted once (hopper 20 + indexer 3).
+    expect(withIndexer.spec.intake.capacity - noIndexer.spec.intake.capacity).toBe(3);
+    // Mass gains exactly the indexer's mass, once.
+    expect(withIndexer.spec.mass - noIndexer.spec.mass).toBeCloseTo(indexer.mass, 6);
+    // Current draw gains exactly the indexer's draw, once.
+    expect(withIndexer.totalCurrent - noIndexer.totalCurrent).toBeCloseTo(indexer.currentDraw, 6);
+    // The contained part does not expand the frame beyond the hopper.
+    expect(withIndexer.spec.frame.length).toBeCloseTo(noIndexer.spec.frame.length, 6);
+    expect(withIndexer.spec.frame.width).toBeCloseTo(noIndexer.spec.frame.width, 6);
+  });
+
+  it('combines a resized hopper capacity with a contained indexer sensibly', () => {
+    const { spec } = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'BigWithIndexer',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0], size: [1.0, 1.0, 0.8] }, // ~8x volume
+          { partId: 'indexer', cell: [0, 0, 0], parentIndex: 1 },
+        ],
+        groups: [],
+      }),
+    );
+    // ~160 from the hopper + 3 from the indexer, each once.
+    expect(spec.intake.capacity).toBeCloseTo(163, -1);
+  });
+
+  it('round-trips containment through loadBlueprint preserving parentIndex and local cell', () => {
+    const bp = loadBlueprint({
+      formatVersion: 1,
+      name: 'RoundTrip',
+      placements: [
+        { partId: 'swerve-module', cell: [0, 0, 0] },
+        { partId: 'hopper', cell: [0, 2, 0] },
+        { partId: 'indexer', cell: [1, 2, 3], parentIndex: 1 },
+      ],
+      groups: [],
+    });
+    expect(bp.placements[2]!.parentIndex).toBe(1);
+    expect(bp.placements[2]!.cell).toEqual([1, 2, 3]);
+    // A plain blueprint has no parentIndex field (optional, omitted).
+    expect(bp.placements[0]!.parentIndex).toBeUndefined();
   });
 });

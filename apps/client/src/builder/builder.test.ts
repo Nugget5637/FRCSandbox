@@ -186,6 +186,86 @@ describe('BuilderScene', () => {
     expect(bp.placements[0]!.size).toBeUndefined();
   });
 
+  it('places a part inside a hopper and emits parentIndex', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // placed index 0
+    expect(b.enterContainer(0)).toBe(true);
+    const res = b.tryPlaceInside(0, 'indexer', [0, 0, 0]);
+    expect(res.ok).toBe(true);
+    expect(b.partCount).toBe(2);
+    const bp = b.toBlueprint('T');
+    const indexer = bp.placements.find((p) => p.partId === 'indexer')!;
+    expect(indexer.parentIndex).toBe(0);
+    // A top-level hopper has no parentIndex.
+    const hopper = bp.placements.find((p) => p.partId === 'hopper')!;
+    expect(hopper.parentIndex).toBeUndefined();
+  });
+
+  it('cannot open a non-hollow part as a container', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]);
+    expect(b.enterContainer(0)).toBe(false);
+    expect(b.activeContainerIndex).toBeNull();
+  });
+
+  it('rejects an oversize or illegal interior part', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]);
+    // A swerve module may never be contained.
+    const illegal = b.tryPlaceInside(0, 'swerve-module', [0, 0, 0]);
+    expect(illegal.ok).toBe(false);
+    // An indexer placed far outside the interior bounds does not fit.
+    const oversize = b.tryPlaceInside(0, 'indexer', [100, 0, 0]);
+    expect(oversize.ok).toBe(false);
+    expect(b.partCount).toBe(1); // nothing added
+  });
+
+  it('auto-stacks interior siblings instead of overlapping them', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]);
+    expect(b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok).toBe(true);
+    // A second part at the same local cell stacks on top rather than overlapping.
+    expect(b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok).toBe(true);
+    expect(b.partCount).toBe(3);
+    const bp = b.toBlueprint('T');
+    const inside = bp.placements.filter((p) => p.parentIndex === 0);
+    expect(inside.length).toBe(2);
+    // The second sits above the first (local z increased), so they do not overlap.
+    const zs = inside.map((p) => p.cell[2]).sort((a, b2) => a - b2);
+    expect(zs[1]!).toBeGreaterThan(zs[0]!);
+  });
+
+  it('eventually rejects interior parts once the stack overflows the ceiling', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // base hopper, finite interior height
+    let placed = 0;
+    let rejected = false;
+    for (let i = 0; i < 30; i += 1) {
+      if (b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok) placed += 1;
+      else {
+        rejected = true;
+        break;
+      }
+    }
+    expect(placed).toBeGreaterThan(0); // at least one fits
+    expect(rejected).toBe(true); // the interior ceiling eventually stops stacking
+  });
+
+  it('round-trips containment through the blueprint', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]);
+    b.tryPlaceInside(0, 'indexer', [1, 0, 0]);
+    const bp = b.toBlueprint('RT');
+
+    const b2 = new BuilderScene(16 / 9);
+    b2.loadBlueprint(bp);
+    expect(b2.partCount).toBe(2);
+    const out = b2.toBlueprint('Out');
+    const indexer = out.placements.find((p) => p.partId === 'indexer')!;
+    expect(indexer.parentIndex).toBe(0);
+    expect(indexer.cell).toEqual([1, 0, 0]);
+  });
+
   it('a resized part occupies a footprint sized to the override', () => {
     const b = new BuilderScene(16 / 9);
     // A big resized plate under the next drop should raise the stack higher than

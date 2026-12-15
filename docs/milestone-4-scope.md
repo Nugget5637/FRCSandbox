@@ -20,6 +20,18 @@ A free-placement (Trailmakers-style) 3D builder where players assemble a robot f
 - Place parts on a 3D grid, snap, rotate (24 right-angle orientations), mirror. Ghost preview that turns red when invalid.
 - Place **pre-made detailed parts**, not individual panels assembled into parts. Hollow parts (hoppers) have interior space to hold other modules.
 
+### Starter robot: a bare drivebase
+
+- The starter robot (the "Load starter" button and the client's initial spec) is a **bare drivebase**: four swerve modules at the corners of a ~0.55 m square, bridged by a single flat "belly pan" resized to span the square. The pan's footprint overlaps all four modules, so the drivetrain connectivity flood-fill keeps every part. Nothing else is placed, giving the player a clean, legal-to-drive base to build on.
+
+### Hollow parts are containers (interior placement)
+
+- A **hollow hopper is a container**: it exposes its own interior volume, and the player places small modules (indexer, roller intake, etc.) INTO interior cells nested inside the hopper. Interior parts have their own stacking and collision WITHIN the hopper and are drawn sitting inside the open-topped, translucent hopper.
+- A contained module connects to the robot **through its hopper**, not by chassis face-adjacency: it counts as connected if (and only if) its hopper is connected. It is never flagged floating or as overlapping the hopper it lives in.
+- Contained modules contribute to compilation (role, mass, current draw, capacity/feed) exactly once and do **not** expand the robot's outer bounding box beyond the hopper. A resized hopper's volume-scaled capacity combines with a contained indexer's capacity.
+- **Containment data model (chosen):** an optional `parentIndex` on each placement (plus a reused `cell`). When `parentIndex` is set, the placement lives inside `placements[parentIndex]` and its `cell` is read in the hopper's **local interior frame** (floor corner origin, same CELL_SIZE units). Placements stay **flat** (no nested `contents[]`), so existing flat iteration over counts/roles/limits/groups and the builder's flat `PlacedPartView[]` keep working without recursion, and containment round-trips cleanly through JSON/`loadBlueprint`.
+- **Containment rules:** only a hollow part (a hopper) can be a parent; a child may not be a drivetrain, a shooter, or another hollow part; and the child must physically fit inside the parent's interior volume = footprint minus wall thickness per side (shared `HOPPER_WALL_FRACTION`, mirroring the builder-scene hollow mesh). Oversize children and interior sibling overlap are rejected.
+
 ## Parts: an extensible data catalog, not hardcoded
 
 Parts are data, so the list is open-ended. Anyone (owner, community, another account) adds a part by adding a catalog entry, no engine change. Ships with a starter set covering common archetypes across recent seasons (Charged Up through Rebuilt); research those from text sources (build blogs, Chief Delphi, design handbooks) to make the starter set representative. There is no database of robot mechanisms and video (e.g. Behind the Bumpers) can't be auto-ingested; new real designs are added by a human classifying them into catalog entries.
