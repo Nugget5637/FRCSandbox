@@ -40,10 +40,16 @@ export interface PlacedPartView {
   cell: [number, number, number];
   orientation: number;
   group?: string;
+  /** Per-placement size override in meters, for resizable parts. */
+  size?: [number, number, number];
   mesh: THREE.Mesh;
 }
 
-function partFootprint(part: PartDefinition): [number, number, number] {
+function partFootprint(
+  part: PartDefinition,
+  sizeOverride?: readonly [number, number, number],
+): [number, number, number] {
+  if (sizeOverride && part.resizable) return [...sizeOverride];
   switch (part.shape.kind) {
     case 'box':
     case 'plate':
@@ -82,8 +88,8 @@ function lambert(
  * flywheels, arms a pivot with a gripper, climbers a hook. Returns an invisible
  * container mesh holding the detail group, so callers treat it as one object.
  */
-function buildPartMesh(part: PartDefinition): THREE.Mesh {
-  const [x, y, z] = partFootprint(part);
+function buildPartMesh(part: PartDefinition, size?: [number, number, number]): THREE.Mesh {
+  const [x, y, z] = partFootprint(part, size);
   const color = ROLE_COLOR[part.role] ?? 0x9aa3b2;
   const group = new THREE.Group();
 
@@ -312,11 +318,12 @@ export class BuilderScene {
   private occupiedCells(
     part: PartDefinition,
     cell: [number, number, number],
+    size?: [number, number, number],
   ): {
     min: [number, number, number];
     max: [number, number, number];
   } {
-    const [fx, fy, fz] = partFootprint(part);
+    const [fx, fy, fz] = partFootprint(part, size);
     const cx = Math.max(1, Math.round(fx / CELL_SIZE));
     const cy = Math.max(1, Math.round(fy / CELL_SIZE));
     const cz = Math.max(1, Math.round(fz / CELL_SIZE));
@@ -348,8 +355,12 @@ export class BuilderScene {
   }
 
   /** Visual z of a part's center when placed at `cell`. */
-  private dropZ(part: PartDefinition, cell: [number, number, number]): number {
-    const [, , fz] = partFootprint(part);
+  private dropZ(
+    part: PartDefinition,
+    cell: [number, number, number],
+    size?: [number, number, number],
+  ): number {
+    const [, , fz] = partFootprint(part, size);
     return cell[2] * CELL_SIZE + fz / 2;
   }
 
@@ -364,7 +375,11 @@ export class BuilderScene {
     return this.tryPlaceCell(this.selectedPartId, cell, group);
   }
 
-  /** Places a part at a specific grid cell, with the same checks as tryPlace. */
+  /**
+   * Places a part at a grid cell. If parts already sit under the footprint, the
+   * new part auto-stacks on top of the tallest one (so you build upward), rather
+   * than being rejected for overlap.
+   */
   tryPlaceCell(
     partId: string,
     cell: [number, number, number],
@@ -372,11 +387,13 @@ export class BuilderScene {
   ): { ok: true } | { ok: false; reason: string } {
     const part = this.catalog.get(partId);
     if (!part) return { ok: false, reason: 'Unknown part.' };
-    if (!this.withinGrid(part, cell)) {
+
+    // Raise z to rest on top of whatever is already under this x/y footprint.
+    const stackZ = this.stackHeight(part, cell);
+    const placed: [number, number, number] = [cell[0], cell[1], stackZ];
+
+    if (!this.withinGrid(part, placed)) {
       return { ok: false, reason: `${part.name} would go off the grid.` };
-    }
-    if (this.overlaps(part, cell)) {
-      return { ok: false, reason: `${part.name} would overlap another part.` };
     }
     if (part.maxCount) {
       const count = this.placed.filter((p) => p.partId === part.id).length;
@@ -384,8 +401,26 @@ export class BuilderScene {
         return { ok: false, reason: `Limit of ${part.maxCount} ${part.name} reached.` };
       }
     }
-    this.addPlacement(part, cell, group);
+    this.addPlacement(part, placed, group);
     return { ok: true };
+  }
+
+  /** The lowest z-cell at which a part's footprint rests on top of existing parts. */
+  private stackHeight(part: PartDefinition, cell: [number, number, number]): number {
+    const probe = this.occupiedCells(part, [cell[0], cell[1], 0]);
+    let top = 0;
+    for (const p of this.placed) {
+      const existing = this.catalog.get(p.partId);
+      if (!existing) continue;
+      const b = this.occupiedCells(existing, p.cell, p.size);
+      const xyOverlap =
+        probe.min[0] <= b.max[0] &&
+        probe.max[0] >= b.min[0] &&
+        probe.min[1] <= b.max[1] &&
+        probe.max[1] >= b.min[1];
+      if (xyOverlap) top = Math.max(top, b.max[2] + 1);
+    }
+    return top;
   }
 
   /** Legacy boolean wrapper used by tests and simple callers. */
@@ -409,6 +444,54 @@ export class BuilderScene {
     this.placed.push(view);
   }
 
+  /** The most recently placed part, the target of raise/lower/resize. */
+  get lastPlaced(): PlacedPartView | undefined {
+    return this.placed[this.placed.length - 1];
+  }
+
+  /** Whether the last placed part can be resized (custom parts only). */
+  lastResizable(): boolean {
+    const last = this.lastPlaced;
+    return !!last && !!this.catalog.get(last.partId)?.resizable;
+  }
+
+  /** Raises or lowers the last placed part by one cell. Returns false if blocked. */
+  nudgeHeight(delta: number): boolean {
+    const last = this.lastPlaced;
+    if (!last) return false;
+    const part = this.catalog.get(last.partId);
+    if (!part) return false;
+    const newCell: [number, number, number] = [last.cell[0], last.cell[1], last.cell[2] + delta];
+    if (newCell[2] < 0 || !this.withinGrid(part, newCell)) return false;
+    last.cell = newCell;
+    last.mesh.position.z = this.dropZ(part, newCell, last.size);
+    return true;
+  }
+
+  /** Resizes the last placed part (if resizable) to the given size in meters. */
+  resizeLast(size: [number, number, number]): boolean {
+    const last = this.lastPlaced;
+    if (!last) return false;
+    const part = this.catalog.get(last.partId);
+    if (!part?.resizable) return false;
+    last.size = size;
+    this.scene.remove(last.mesh);
+    last.mesh = buildPartMesh(part, size);
+    last.mesh.position.set(
+      last.cell[0] * CELL_SIZE,
+      last.cell[1] * CELL_SIZE,
+      this.dropZ(part, last.cell, size),
+    );
+    this.scene.add(last.mesh);
+    return true;
+  }
+
+  /** Base size (meters) of a part, for seeding the resize controls. */
+  baseSize(partId: string): [number, number, number] | null {
+    const part = this.catalog.get(partId);
+    return part ? partFootprint(part) : null;
+  }
+
   /** Removes the most recently placed part. */
   undo(): void {
     const last = this.placed.pop();
@@ -426,9 +509,10 @@ export class BuilderScene {
     for (const placement of blueprint.placements) {
       const part = this.catalog.get(placement.partId);
       if (!part) continue;
-      const mesh = buildPartMesh(part);
+      const size = placement.size as [number, number, number] | undefined;
+      const mesh = buildPartMesh(part, size);
       const cell = placement.cell;
-      mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell));
+      mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell, size));
       this.scene.add(mesh);
       const view: PlacedPartView = {
         partId: part.id,
@@ -437,6 +521,7 @@ export class BuilderScene {
         mesh,
       };
       if (placement.group) view.group = placement.group;
+      if (size) view.size = size;
       this.placed.push(view);
     }
   }
@@ -472,6 +557,7 @@ export class BuilderScene {
         cell: p.cell,
         orientation: p.orientation,
         ...(p.group ? { group: p.group } : {}),
+        ...(p.size ? { size: p.size } : {}),
       })),
       groups: [...groups].map(([id, role]) => ({ id, role }) as RobotBlueprint['groups'][number]),
     };

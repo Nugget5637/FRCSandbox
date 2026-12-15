@@ -153,6 +153,67 @@ describe('compileBlueprint', () => {
     expect(validateBlueprint(floating, cat).some((p) => p.severity === 'warning')).toBe(true);
   });
 
+  it('scales a resized hopper mass and capacity by its volume', () => {
+    const base = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Base',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0] },
+        ],
+        groups: [],
+      }),
+    );
+    // Double each dimension: 8x the volume, so ~8x the mass and capacity.
+    const big = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Big',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'hopper', cell: [0, 2, 0], size: [1.0, 1.0, 0.8] },
+        ],
+        groups: [],
+      }),
+    );
+    expect(big.spec.mass).toBeGreaterThan(base.spec.mass);
+    expect(big.spec.intake.capacity).toBeGreaterThan(base.spec.intake.capacity);
+    // Base hopper capacity is 20; 8x volume rounds to ~160.
+    expect(big.spec.intake.capacity).toBeCloseTo(160, -1);
+  });
+
+  it('ignores a size override on a non-resizable part', () => {
+    const plain = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Plain',
+        placements: [{ partId: 'swerve-module', cell: [0, 0, 0] }],
+        groups: [],
+      }),
+    );
+    // The swerve module is not resizable, so a size override must not change mass.
+    const sized = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Sized',
+        placements: [{ partId: 'swerve-module', cell: [0, 0, 0], size: [1, 1, 1] }],
+        groups: [],
+      }),
+    );
+    expect(sized.spec.mass).toBeCloseTo(plain.spec.mass, 6);
+  });
+
+  it('round-trips a placement size override through loadBlueprint', () => {
+    const bp = loadBlueprint({
+      formatVersion: 1,
+      name: 'RoundTrip',
+      placements: [{ partId: 'hopper', cell: [0, 0, 0], size: [0.6, 0.4, 0.3] }],
+      groups: [],
+    });
+    expect(bp.placements[0]!.size).toEqual([0.6, 0.4, 0.3]);
+  });
+
   it('produces a spec a simulation accepts and can drive', async () => {
     const { spec } = compileBlueprint(loadBlueprint(sampleBlueprint()));
     // Shrink the frame so it fits the small test arena's rules.

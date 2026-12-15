@@ -44,6 +44,7 @@ export interface BuilderCallbacks {
   onUndo(): void;
   onClear(): void;
   onLoadStarter(): void;
+  onResize(size: [number, number, number]): void;
   onExit(): void;
 }
 
@@ -57,6 +58,9 @@ export class BuilderUI {
   private readonly bars = new Map<string, { fill: HTMLElement; value: HTMLElement }>();
   private readonly chips: HTMLElement;
   private readonly problemsEl: HTMLElement;
+  private readonly resizeEl: HTMLElement;
+  private readonly resizeInputs: Record<'x' | 'y' | 'z', HTMLInputElement> = {} as never;
+  private readonly resizeReadouts: Record<'x' | 'y' | 'z', HTMLElement> = {} as never;
   private readonly toastEl: HTMLElement;
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   private selectedButton: HTMLButtonElement | null = null;
@@ -133,6 +137,38 @@ export class BuilderUI {
       mk('Drive ▶', cb.onExit),
     );
 
+    // Resize panel for the last placed resizable part. Hidden otherwise.
+    this.resizeEl = document.createElement('div');
+    this.resizeEl.className = 'builder-resize';
+    this.resizeEl.style.display = 'none';
+    const resizeTitle = document.createElement('div');
+    resizeTitle.className = 'builder-role';
+    resizeTitle.textContent = 'RESIZE LAST PART (cm)';
+    this.resizeEl.appendChild(resizeTitle);
+    const axes: ('x' | 'y' | 'z')[] = ['x', 'y', 'z'];
+    for (const axis of axes) {
+      const row = document.createElement('label');
+      row.className = 'resize-row';
+      const name = document.createElement('span');
+      name.textContent = axis.toUpperCase();
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = '5';
+      input.max = '80';
+      input.step = '1';
+      const readout = document.createElement('span');
+      readout.className = 'resize-readout';
+      input.addEventListener('input', () => {
+        readout.textContent = input.value;
+        this.emitResize(cb);
+      });
+      this.resizeInputs[axis] = input;
+      this.resizeReadouts[axis] = readout;
+      row.append(name, input, readout);
+      this.resizeEl.appendChild(row);
+    }
+    stats.appendChild(this.resizeEl);
+
     // Robot-check problems panel, under the stats.
     this.problemsEl = document.createElement('div');
     this.problemsEl.className = 'builder-problems';
@@ -145,6 +181,29 @@ export class BuilderUI {
 
     this.root.append(palette, stats, actions, this.toastEl);
     parent.appendChild(this.root);
+  }
+
+  private emitResize(cb: BuilderCallbacks): void {
+    cb.onResize([
+      Number(this.resizeInputs.x.value) / 100,
+      Number(this.resizeInputs.y.value) / 100,
+      Number(this.resizeInputs.z.value) / 100,
+    ]);
+  }
+
+  /** Shows the resize panel seeded with a size (meters), or hides it. */
+  showResize(size: [number, number, number] | null): void {
+    if (!size) {
+      this.resizeEl.style.display = 'none';
+      return;
+    }
+    this.resizeEl.style.display = 'block';
+    const axes = ['x', 'y', 'z'] as const;
+    axes.forEach((axis, i) => {
+      const cm = Math.round((size[i] ?? 0) * 100);
+      this.resizeInputs[axis].value = String(cm);
+      this.resizeReadouts[axis].textContent = String(cm);
+    });
   }
 
   /** Shows a brief message, e.g. why a placement was rejected. */

@@ -25,6 +25,12 @@ const PlacementSchema = z.object({
   orientation: z.number().int().min(0).max(23).default(0),
   /** Id of the role group this part belongs to, if tagged. */
   group: z.string().optional(),
+  /**
+   * Per-placement size override in meters, for resizable parts (hoppers,
+   * plates, tubes). Omit to use the catalog's base size. Ignored for parts the
+   * catalog does not mark resizable.
+   */
+  size: z.tuple([z.number().positive(), z.number().positive(), z.number().positive()]).optional(),
 });
 export type Placement = z.output<typeof PlacementSchema>;
 
@@ -120,8 +126,9 @@ interface Bounds {
 function cellBox(
   part: PartDefinition,
   cell: readonly [number, number, number],
+  size?: readonly [number, number, number],
 ): { min: [number, number, number]; max: [number, number, number] } {
-  const [fx, fy, fz] = partFootprint(part);
+  const [fx, fy, fz] = partFootprint(part, size);
   const cx = Math.max(1, Math.round(fx / CELL_SIZE));
   const cy = Math.max(1, Math.round(fy / CELL_SIZE));
   const cz = Math.max(1, Math.round(fz / CELL_SIZE));
@@ -159,7 +166,7 @@ export function connectedPlacementIndices(
   const parts = blueprint.placements.map((p) => catalog.get(p.partId));
   const boxes = blueprint.placements.map((p, i) => {
     const part = parts[i];
-    return part ? cellBox(part, p.cell) : null;
+    return part ? cellBox(part, p.cell, p.size) : null;
   });
   const seeds = blueprint.placements
     .map((_, i) => i)
@@ -182,7 +189,12 @@ export function connectedPlacementIndices(
   return connected;
 }
 
-function partFootprint(part: PartDefinition): [number, number, number] {
+function partFootprint(
+  part: PartDefinition,
+  sizeOverride?: readonly [number, number, number],
+): [number, number, number] {
+  // A size override (resizable parts) replaces the base footprint.
+  if (sizeOverride && part.resizable) return [...sizeOverride];
   switch (part.shape.kind) {
     case 'box':
     case 'plate':
@@ -190,6 +202,15 @@ function partFootprint(part: PartDefinition): [number, number, number] {
     case 'cylinder':
       return [part.shape.radius * 2, part.shape.length, part.shape.radius * 2];
   }
+}
+
+/** Mass of a placement, scaled by its size override relative to the base size. */
+function placementMass(part: PartDefinition, size?: readonly [number, number, number]): number {
+  if (!size || !part.resizable) return part.mass;
+  const base = partFootprint(part);
+  const baseVol = base[0] * base[1] * base[2];
+  const vol = size[0] * size[1] * size[2];
+  return baseVol > 0 ? part.mass * (vol / baseVol) : part.mass;
 }
 
 /**
@@ -228,10 +249,14 @@ export function compileBlueprint(
     if (!part) throw new BlueprintError(`unknown part "${placement.partId}"`);
     if (!connected.has(index)) return;
     roles.add(part.role);
-    mass += part.mass;
+    mass += placementMass(part, placement.size);
     totalCurrent += part.currentDraw;
 
-    const [fx, fy, fz] = partFootprint(part);
+    const base = partFootprint(part);
+    const [fx, fy, fz] = partFootprint(part, placement.size);
+    // A resized hopper's capacity scales with its volume relative to the base.
+    const baseVol = base[0] * base[1] * base[2] || 1;
+    const sizeScale = placement.size && part.resizable ? (fx * fy * fz) / baseVol : 1;
     const [cx, cy, cz] = placement.cell;
     const originX = cx * CELL_SIZE;
     const originY = cy * CELL_SIZE;
@@ -256,7 +281,7 @@ export function compileBlueprint(
         intakeWidth = Math.max(intakeWidth, part.props.width ?? 0.5);
         break;
       case 'transport':
-        capacity += part.props.capacity ?? 0;
+        capacity += Math.round((part.props.capacity ?? 0) * sizeScale);
         break;
       case 'shooter':
         if (!shooter || (part.props.launchSpeed ?? 0) > (shooter.props.launchSpeed ?? 0)) {

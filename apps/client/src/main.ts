@@ -119,14 +119,23 @@ const builderUI = new BuilderUI(app, {
     builder.loadBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
     refreshBuilder();
   },
+  onResize: (size) => {
+    builder.resizeLast(size);
+    refreshBuilder();
+  },
   onExit: () => exitBuilder(),
 });
 builderUI.hide();
 
-/** Recomputes stats and the robot-check panel from the current build. */
+/** Recomputes stats, the robot-check panel, and the resize panel from the build. */
 function refreshBuilder(): void {
   builderUI.update(computeStats(builder.toBlueprintSafe()));
   builderUI.setProblems(validateBlueprint(builder.toBlueprint('My robot'), builderCatalog));
+  // Show the resize panel only when the last placed part is resizable.
+  const last = builder.lastPlaced;
+  const size =
+    last && builder.lastResizable() ? (last.size ?? builder.baseSize(last.partId)) : null;
+  builderUI.showResize(size);
 }
 
 let mode: 'drive' | 'build' = 'drive';
@@ -236,6 +245,13 @@ function frame(now: number): void {
   if (input.pressed('KeyB')) mode === 'build' ? exitBuilder() : enterBuilder();
 
   if (mode === 'build') {
+    // R/F raise and lower the last placed part by one cell.
+    if (input.pressed('KeyR')) {
+      if (!builder.nudgeHeight(1)) builderUI.toast('Cannot raise any higher.');
+    }
+    if (input.pressed('KeyF')) {
+      if (!builder.nudgeHeight(-1)) builderUI.toast('Already on the floor.');
+    }
     runBuilder(dt);
     requestAnimationFrame(frame);
     return;

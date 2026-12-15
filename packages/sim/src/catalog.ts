@@ -63,6 +63,12 @@ export const PartDefinitionSchema = z.object({
   hollow: z.boolean().default(false),
   /** Maximum number of this part allowed on one robot. Omit for no limit. */
   maxCount: z.number().int().positive().optional(),
+  /**
+   * If true, the player may resize this part per placement (custom parts like
+   * hoppers, plates, and tubes). Official-ish parts (swerve, wheels, shooters)
+   * stay fixed. Resize bounds are a fraction of the base size.
+   */
+  resizable: z.boolean().default(false),
 });
 export type PartDefinition = z.output<typeof PartDefinitionSchema>;
 
@@ -100,6 +106,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     currentDraw: 0,
     props: {},
     hollow: false,
+    resizable: true,
   },
   {
     id: 'plate-flat',
@@ -110,6 +117,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     currentDraw: 0,
     props: {},
     hollow: false,
+    resizable: true,
   },
   {
     id: 'plate-bent',
@@ -120,6 +128,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     currentDraw: 0,
     props: {},
     hollow: false,
+    resizable: true,
   },
   // --- COTS drivetrain ---
   {
@@ -133,6 +142,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     props: { gearRatio: 6.75, wheelRadius: 0.05, maxModuleSpeed: 4.5 },
     hollow: false,
     maxCount: 4, // a drivetrain has at most four swerve modules
+    resizable: false,
   },
   // --- Functional modules ---
   {
@@ -145,6 +155,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     // reach and width of the capture zone; capacity contribution
     props: { reach: 0.25, width: 0.5, intakeRate: 4 },
     hollow: false,
+    resizable: false,
   },
   {
     id: 'hopper',
@@ -156,6 +167,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     // capacity in pieces; feed modifiers interpreted by the transport stage
     props: { capacity: 20, feedRate: 3, agitation: 0, shapedFloor: 0 },
     hollow: true,
+    resizable: true,
   },
   {
     id: 'indexer',
@@ -166,6 +178,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     currentDraw: 20,
     props: { capacity: 3, feedRate: 5, agitation: 1, shapedFloor: 1 },
     hollow: false,
+    resizable: false,
   },
   {
     id: 'flywheel-shooter',
@@ -177,6 +190,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     // launch speed and pitch; the client may tune these per robot
     props: { launchSpeed: 6.4, launchPitch: Math.PI / 3, height: 0.5, fireRate: 8 },
     hollow: false,
+    resizable: false,
   },
   {
     id: 'arm-gripper',
@@ -188,6 +202,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     // reach height and placement angle
     props: { reachHeight: 1.2, placeAngle: 0 },
     hollow: false,
+    resizable: false,
   },
   {
     id: 'climber-hook',
@@ -199,6 +214,7 @@ export const STARTER_CATALOG: PartDefinition[] = [
     // how high the hook can reach to grab a rung/cage
     props: { reachHeight: 1.6 },
     hollow: false,
+    resizable: false,
   },
 ];
 
