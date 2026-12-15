@@ -115,6 +115,10 @@ const builderUI = new BuilderUI(app, {
     builder.clear();
     refreshBuilder();
   },
+  onLoadStarter: () => {
+    builder.loadBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
+    refreshBuilder();
+  },
   onExit: () => exitBuilder(),
 });
 builderUI.hide();
@@ -198,14 +202,10 @@ function resizeBuilder(): void {
   builder.setAspect(view.clientWidth / view.clientHeight);
 }
 
-let builderSeeded = false;
 function enterBuilder(): void {
   mode = 'build';
-  // Seed the builder with the starter robot the first time, like BRX's stock robot.
-  if (!builderSeeded) {
-    builder.loadBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
-    builderSeeded = true;
-  }
+  // The builder starts empty (clean slate). The player can load the starter
+  // robot with the "Load starter" button if they want a reference to edit.
   builderUI.show();
   hudCanvas.style.display = 'none';
   refreshBuilder();
@@ -213,11 +213,15 @@ function enterBuilder(): void {
 }
 
 function exitBuilder(): void {
+  // If the player built a drivable robot, use it. If not, keep the robot they
+  // were driving and tell them why, so Drive never leaves an empty field.
+  if (builder.partCount > 0 && !builder.hasDrivetrain()) {
+    builderUI.toast('Add a drivetrain part before you can drive.');
+    return;
+  }
   mode = 'drive';
   builderUI.hide();
   hudCanvas.style.display = '';
-
-  // If the player built a drivable robot, use it. Otherwise keep the current one.
   if (builder.hasDrivetrain()) {
     robot.spec = specFromBlueprint(builder.toBlueprint('My robot'));
     robot.preload = legalPreload(robot.spec);

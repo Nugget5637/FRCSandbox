@@ -20,8 +20,9 @@ export const SAMPLE_BLUEPRINT = {
     { partId: 'swerve-module', cell: [6, 0, 0] },
     { partId: 'swerve-module', cell: [0, 6, 0] },
     { partId: 'swerve-module', cell: [6, 6, 0] },
-    { partId: 'frame-rail-2x1', cell: [0, 3, 0] },
-    { partId: 'frame-rail-2x1', cell: [3, 0, 0] },
+    // Short cross-braces that stay within the chassis footprint (the long 1 m
+    // rail would otherwise stick out past the modules).
+    { partId: 'frame-rail-2x1', cell: [3, 3, 0] },
     // Mechanisms sit on the chassis, each touching it.
     { partId: 'roller-intake', cell: [0, 2, 0], group: 'intake-1' },
     { partId: 'hopper', cell: [1, 1, 0], group: 'transport-1' },

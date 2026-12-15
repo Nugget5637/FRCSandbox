@@ -43,6 +43,7 @@ export interface BuilderCallbacks {
   onSelectPart(partId: string): void;
   onUndo(): void;
   onClear(): void;
+  onLoadStarter(): void;
   onExit(): void;
 }
 
@@ -125,7 +126,12 @@ export class BuilderUI {
       b.addEventListener('click', fn);
       return b;
     };
-    actions.append(mk('Undo', cb.onUndo), mk('Clear', cb.onClear), mk('Drive ▶', cb.onExit));
+    actions.append(
+      mk('Load starter', cb.onLoadStarter),
+      mk('Undo', cb.onUndo),
+      mk('Clear', cb.onClear),
+      mk('Drive ▶', cb.onExit),
+    );
 
     // Robot-check problems panel, under the stats.
     this.problemsEl = document.createElement('div');

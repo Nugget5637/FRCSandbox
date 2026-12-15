@@ -17,6 +17,7 @@ describe('BuilderScene', () => {
   it('starts empty and reports no parts', () => {
     const b = new BuilderScene(16 / 9);
     expect(b.partCount).toBe(0);
+    expect(b.hasDrivetrain()).toBe(false);
   });
 
   it('places a selected part on click and grows the blueprint', () => {
