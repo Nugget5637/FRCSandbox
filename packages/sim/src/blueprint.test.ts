@@ -301,6 +301,12 @@ describe('hopper containment', () => {
     expect(canContain(hopper, undefined, plate, [0, 0, 0], [0.6, 0.6, 0.1])).toBe(false);
     // A part taller than the interior height is rejected regardless of footprint.
     expect(canContain(hopper, undefined, plate, [0, 0, 0], [0.1, 0.1, 0.6])).toBe(false);
+    // A wide-AND-moderately-long plate (0.58 x 0.40) keeps its larger extent under
+    // the interior diagonal (hypot(0.42,0.42) ~ 0.594) and its smaller extent under
+    // the interior side, so the diagonal bound alone would wrongly admit it. Its
+    // footprint area (0.232 m^2) exceeds the interior floor area (0.42^2 ~ 0.176
+    // m^2), so no rotated placement can clear all four corners and it is rejected.
+    expect(canContain(hopper, undefined, plate, [0, 0, 0], [0.58, 0.4, 0.1])).toBe(false);
     // An origin cell dropped far outside the interior floor is still rejected.
     expect(canContain(hopper, undefined, indexer, [100, 0, 0])).toBe(false);
   });

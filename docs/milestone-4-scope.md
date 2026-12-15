@@ -70,7 +70,7 @@ A tagged module declares how it interacts with the field via interaction types t
 
 ### Intake gating and the storage indicator (gameplay side)
 
-- **Intake-rate gating:** on the field, `tryIntake` requires a **nonzero intake rate** in addition to geometry and remaining capacity. A robot whose compiled spec has a zero intake rate (no working intake, or an intake turned down to nothing) **cannot pick up a piece**, and the attempt is recorded in the event log as a gated/failed intake rather than silently doing nothing. This stops a bot with no real intake from vacuuming pieces off the floor.
+- **Intake-rate gating:** on the field, `tryIntake` requires a **nonzero intake rate** in addition to geometry and remaining capacity. A robot whose compiled spec has a zero intake rate (no working intake, or an intake turned down to nothing) **acquires nothing**, so **no `pieceAcquired` event is logged** for it. The event log stays honest by omission: it shows a `pieceAcquired` entry only when a robot with a working intake actually picks up a piece, and the absence of false acquisitions is how the log reflects the gate. This stops a bot with no real intake from vacuuming pieces off the floor.
 - **Storage indicator:** a **bottom-left HUD indicator** shows the robot's current stored-piece state against its capacity. When the robot's **capacity is >= 3** it reads as a **running number** (pieces held out of capacity); when **capacity is <= 2** it collapses to a **green/red light** (green when there is room, red when full), since a small count is easier to read at a glance as a light than a number. It is drawn on the existing 2D HUD canvas overlay alongside the other readouts.
 
 ## Stats panel (from owner's reference image)

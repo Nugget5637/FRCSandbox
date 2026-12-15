@@ -396,6 +396,19 @@ export function isIllegalInteriorChild(child: PartDefinition): boolean {
  * fits a 0.42 m-square interior the way it visibly does). The vertical extent
  * must fit the interior height. A genuinely oversize part (too wide on both axes,
  * or too tall) still fails.
+ *
+ * APPROXIMATION: the diagonal bound alone is NOT an exact rotated-rectangle
+ * corner-clearance test. Bounding only the larger extent by the interior
+ * diagonal would also admit a wide-AND-moderately-long part (e.g. 0.58 x 0.40 in
+ * a 0.42-square interior) whose larger extent is under the diagonal but which has
+ * no real tilted placement that clears all four corners. We guard that gap with a
+ * cheap, exactly-correct necessary condition: a rectangle can never fit inside
+ * another (at any rotation) if its horizontal AREA exceeds the interior's. The
+ * area check only ever rejects parts that provably cannot fit, so it keeps the
+ * roller and every other legitimately-fitting part accepted while rejecting the
+ * wide-and-long parts the diagonal bound would otherwise let slip through. The
+ * exact rectangle-in-rectangle test (Wikipedia's closed form) is not worth its
+ * complexity and numeric edge cases for the parts this builder ships.
  */
 function footprintFitsInterior(
   childFootprint: readonly [number, number, number],
@@ -411,6 +424,9 @@ function footprintFitsInterior(
   const diagonal = Math.hypot(interior[0], interior[1]);
   if (cSmall > iSmall + eps) return false;
   if (cBig > Math.max(iBig, diagonal) + eps) return false;
+  // A fit at any rotation is impossible once the child's horizontal area exceeds
+  // the interior's: rejects a wide-and-long part the diagonal bound alone admits.
+  if (cBig * cSmall > iBig * iSmall + eps) return false;
   return true;
 }
 
