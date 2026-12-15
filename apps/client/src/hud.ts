@@ -88,6 +88,17 @@ export class Hud {
     // low-capacity pick-and-place robots.
     this.drawStorage(w, h, snapshot, storageCapacity);
 
+    // Elevator height readout, just above the storage indicator, when the
+    // controlled robot has a pick-and-place elevator. Minimal: a single line in
+    // meters so the driver can see the carriage position during a timed move.
+    const elevatorHeight = snapshot.robots[0]?.elevatorHeight;
+    if (elevatorHeight != null) {
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillText(`ELEVATOR ${elevatorHeight.toFixed(2)} m`, 16, h - 132);
+    }
+
     // Event log, bottom-left.
     ctx.textAlign = 'left';
     ctx.font = '12px ui-monospace, monospace';

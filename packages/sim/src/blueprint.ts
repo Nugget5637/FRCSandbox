@@ -628,6 +628,8 @@ export function compileBlueprint(
   let capacity = 0;
   let feedRate = 0;
   let shooter: PartDefinition | undefined;
+  // The best (tallest-reaching) elevator placer, used to derive spec.elevator.
+  let elevator: PartDefinition | undefined;
 
   const pieceSize = options.pieceSize ?? DEFAULT_PIECE_DIAMETER;
 
@@ -705,6 +707,17 @@ export function compileBlueprint(
           shooter = part;
         }
         break;
+      case 'placer':
+        // A placer that carries a piece up a travel time is an elevator: it
+        // declares a travelTime prop. Keep the one that reaches highest. Other
+        // placers (e.g. the arm gripper) have no travelTime and feed only the
+        // release derivation below, so they are skipped here.
+        if (part.props.travelTime !== undefined) {
+          if (!elevator || (part.props.reachHeight ?? 0) > (elevator.props.reachHeight ?? 0)) {
+            elevator = part;
+          }
+        }
+        break;
     }
   });
 
@@ -738,6 +751,16 @@ export function compileBlueprint(
         }
       : { height: 0.3, speed: 1, pitch: 0 },
   };
+
+  // Populate the optional elevator block only when an elevator placer is present.
+  // exactOptionalPropertyTypes forbids assigning undefined, so build it
+  // conditionally instead of setting spec.elevator = undefined.
+  if (elevator) {
+    const baseHeight = Math.max(0, elevator.props.baseHeight ?? 0.1);
+    const reachHeight = Math.max(baseHeight + 0.01, elevator.props.reachHeight ?? 1.2);
+    const travelTime = Math.max(0.01, elevator.props.travelTime ?? 1);
+    spec.elevator = { baseHeight, reachHeight, travelTime };
+  }
 
   return { spec, totalCurrent, roles, feedRate };
 }

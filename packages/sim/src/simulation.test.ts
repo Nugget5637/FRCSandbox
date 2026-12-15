@@ -7,7 +7,15 @@ import {
   Simulation,
 } from './simulation';
 import { SeededRandom } from './rng';
-import { driveToward, input, TEST_ROBOT_SPEC, testArena, testRobot } from './testing/fixtures';
+import { loadGamePack } from './pack';
+import {
+  driveToward,
+  input,
+  rawTestArena,
+  TEST_ROBOT_SPEC,
+  testArena,
+  testRobot,
+} from './testing/fixtures';
 
 /** Smallest signed angle equivalent to d, for comparing yaw changes. */
 function wrapDelta(d: number): number {
@@ -215,6 +223,98 @@ describe('Simulation', () => {
     await expect(
       createSimulation({ pack: testArena(), robots: [testRobot(), testRobot()] }),
     ).rejects.toThrow(/duplicate robot id/);
+  });
+
+  it('leaves elevatorHeight null for a robot without an elevator', async () => {
+    const sim = await createSimulation({ pack: testArena(), robots: [testRobot()] });
+    expect(sim.snapshot().robots[0]!.elevatorHeight).toBeNull();
+    sim.step();
+    expect(sim.snapshot().robots[0]!.elevatorHeight).toBeNull();
+    sim.dispose();
+  });
+
+  it('runs a timed elevator move that reaches the setpoint after travelTime, not before', async () => {
+    const baseHeight = 0.1;
+    const reachHeight = 1.0;
+    const travelTime = 1; // seconds base->reach
+    const spec = {
+      ...TEST_ROBOT_SPEC,
+      intake: { ...TEST_ROBOT_SPEC.intake },
+      elevator: { baseHeight, reachHeight, travelTime },
+    };
+    const sim = await createSimulation({ pack: testArena(), robots: [testRobot({ spec })] });
+
+    // Rests at the base height before any command.
+    expect(sim.snapshot().robots[0]!.elevatorHeight).toBeCloseTo(baseHeight, 5);
+
+    const raise = input({ elevator: { target: reachHeight } });
+    const ticks = travelTime * SIM_HZ;
+
+    // Halfway through the travel it is roughly halfway up and NOT at the top.
+    for (let i = 0; i < Math.floor(ticks / 2); i++) sim.step({ 'blue-1': raise });
+    const midway = sim.snapshot().robots[0]!.elevatorHeight!;
+    expect(midway).toBeGreaterThan(baseHeight + 0.05);
+    expect(midway).toBeLessThan(reachHeight - 0.05);
+
+    // One tick before the full travel time it has still not arrived.
+    for (let i = Math.floor(ticks / 2); i < ticks - 1; i++) sim.step({ 'blue-1': raise });
+    expect(sim.snapshot().robots[0]!.elevatorHeight!).toBeLessThan(reachHeight - 1e-6);
+
+    // After exactly travelTime seconds it has reached the setpoint.
+    sim.step({ 'blue-1': raise });
+    expect(sim.snapshot().robots[0]!.elevatorHeight!).toBeCloseTo(reachHeight, 5);
+
+    // Holding at the setpoint keeps it there (no overshoot).
+    for (let i = 0; i < SIM_HZ; i++) sim.step({ 'blue-1': raise });
+    expect(sim.snapshot().robots[0]!.elevatorHeight!).toBeCloseTo(reachHeight, 5);
+
+    sim.dispose();
+  });
+
+  it('releases a carried piece at the reached elevator height', async () => {
+    const baseHeight = 0.1;
+    const reachHeight = 1.0;
+    const travelTime = 1;
+    const spec = {
+      ...TEST_ROBOT_SPEC,
+      intake: { ...TEST_ROBOT_SPEC.intake },
+      elevator: { baseHeight, reachHeight, travelTime },
+    };
+    // Preload a piece so the robot carries one up without having to intake first.
+    // The base test arena has no preload rule, so enable one for this pack.
+    const raw = rawTestArena();
+    raw.preload = { type: 'ball', maxPerRobot: 1 };
+    const pack = loadGamePack(raw);
+    const sim = await createSimulation({
+      pack,
+      robots: [testRobot({ spec, preload: 1 })],
+    });
+
+    const snap0 = sim.snapshot();
+    expect(snap0.robots[0]!.storedPieces.length).toBe(1);
+    const pieceId = snap0.robots[0]!.storedPieces[0]!;
+    expect(snap0.pieces[pieceId]!.state).toBe('stored');
+
+    const floor = snap0.robots[0]!.pose.z - spec.frame.height / 2;
+
+    // Raise the carriage all the way to the top.
+    const raise = input({ elevator: { target: reachHeight } });
+    for (let i = 0; i < travelTime * SIM_HZ; i++) sim.step({ 'blue-1': raise });
+    const reached = sim.snapshot().robots[0]!.elevatorHeight!;
+    expect(reached).toBeCloseTo(reachHeight, 5);
+
+    // Release: the stored piece becomes a field piece at the reached height.
+    sim.step({ 'blue-1': input({ elevator: { target: reachHeight }, release: true }) });
+    const afterRelease = sim.snapshot();
+    expect(afterRelease.robots[0]!.storedPieces.length).toBe(0);
+    const piece = afterRelease.pieces[pieceId]!;
+    expect(piece.state).toBe('field');
+    // The piece leaves from the carriage height above the frame floor. Check it
+    // the tick it is created, before gravity pulls it down appreciably.
+    expect(piece.position!.z).toBeCloseTo(floor + reached, 2);
+
+    expect(sim.getEvents().some((e) => e.type === 'pieceReleased')).toBe(true);
+    sim.dispose();
   });
 });
 

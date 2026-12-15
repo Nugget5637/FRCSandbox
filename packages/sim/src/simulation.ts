@@ -149,6 +149,12 @@ export interface RobotSnapshot {
   pose: { x: number; y: number; z: number; yaw: number };
   velocity: { x: number; y: number };
   storedPieces: number[];
+  /**
+   * Current elevator carriage height (meters above the frame floor) for a
+   * pick-and-place robot, or null when the robot has no elevator. This is the
+   * Level-1 timed-move height, not a physical body position.
+   */
+  elevatorHeight: number | null;
 }
 
 export interface PieceSnapshot {
@@ -227,6 +233,15 @@ interface RobotRecord {
   body: RigidBody;
   stored: number[];
   releaseWasPressed: boolean;
+  /**
+   * Elevator carriage state for a pick-and-place robot. This is a Level-1 TIMED
+   * vertical move, not a physical carriage: `height` is the current carriage
+   * height above the frame floor (meters), `target` is the commanded setpoint,
+   * and `rate` is the constant climb/descend speed (meters per tick) derived
+   * from the spec's travelTime so a full base->reach traverse takes exactly
+   * travelTime seconds. Only present when the spec declares an elevator.
+   */
+  elevator: { height: number; target: number; rate: number } | null;
 }
 
 interface PeriodWindow {
@@ -389,6 +404,7 @@ export class Simulation {
       const input = inputs[robot.entry.id] ?? IDLE_INPUT;
       this.applyDrive(robot, input);
       if (input.intake) this.tryIntake(robot);
+      this.updateElevator(robot, input);
       if (input.release && !robot.releaseWasPressed) this.release(robot);
       robot.releaseWasPressed = input.release;
     }
@@ -426,6 +442,7 @@ export class Simulation {
           pose: { x: t.x, y: t.y, z: t.z, yaw: yawOf(r.body) },
           velocity: { x: v.x, y: v.y },
           storedPieces: [...r.stored],
+          elevatorHeight: r.elevator ? r.elevator.height : null,
         };
       }),
       pieces: this.pieces.map((p) => {
@@ -676,7 +693,21 @@ export class Simulation {
       ),
       body,
     );
-    return { entry, body, stored: [], releaseWasPressed: false };
+    // A pick-and-place elevator starts resting at its base height. The carriage
+    // moves at a constant speed so the full base->reach travel takes exactly
+    // travelTime seconds; rate is that speed converted to meters per tick.
+    let elevator: RobotRecord['elevator'] = null;
+    const spec = entry.spec;
+    if (spec.elevator) {
+      const span = spec.elevator.reachHeight - spec.elevator.baseHeight;
+      const ticks = Math.max(1, Math.round(spec.elevator.travelTime * SIM_HZ));
+      elevator = {
+        height: spec.elevator.baseHeight,
+        target: spec.elevator.baseHeight,
+        rate: span / ticks,
+      };
+    }
+    return { entry, body, stored: [], releaseWasPressed: false, elevator };
   }
 
   private applyDrive(robot: RobotRecord, input: RobotInput): void {
@@ -760,6 +791,36 @@ export class Simulation {
     }
   }
 
+  /**
+   * Level-1 timed elevator move. This is NOT a physical carriage: there is no
+   * Rapier body for it. The carriage height is a scalar that steps toward the
+   * commanded target at a constant rate (derived from the spec's travelTime), so
+   * a full base->reach traverse takes exactly travelTime seconds and never
+   * arrives early. An attached (stored) piece is carried along implicitly: it
+   * stays stored while the carriage moves and is released at the reached height
+   * by release(), which reads the carriage height when the spec has an elevator.
+   * The next round's control-binding layer sets input.elevator.target from a
+   * hold (ramping) or toggle (snap-to-setpoint) key; here we just track the
+   * commanded setpoint and move toward it, clamped to [base, reach].
+   */
+  private updateElevator(robot: RobotRecord, input: RobotInput): void {
+    const elevator = robot.elevator;
+    const spec = robot.entry.spec.elevator;
+    if (!elevator || !spec) return;
+
+    if (input.elevator) {
+      elevator.target = clamp(input.elevator.target, spec.baseHeight, spec.reachHeight);
+    }
+
+    const delta = elevator.target - elevator.height;
+    if (Math.abs(delta) <= elevator.rate) {
+      // Within one tick of the setpoint: snap to it so the move completes exactly.
+      elevator.height = elevator.target;
+    } else {
+      elevator.height += Math.sign(delta) * elevator.rate;
+    }
+  }
+
   private release(robot: RobotRecord): void {
     const pieceId = robot.stored.shift();
     if (pieceId === undefined) return;
@@ -774,6 +835,10 @@ export class Simulation {
     const offset = frame.length / 2 + radius + 0.02;
     const horizontal = release.speed * Math.cos(release.pitch);
     const floor = t.z - frame.height / 2;
+    // With an elevator, the piece leaves from the carriage's reached height
+    // above the frame floor (a placed set-down), overriding the shooter-style
+    // release height. The horizontal launch is unchanged.
+    const releaseHeight = robot.elevator ? robot.elevator.height : release.height;
     // Cylinders leave with their axis along the launch direction, the way a
     // coral slides off an end effector onto a branch.
     const rotation =
@@ -785,7 +850,7 @@ export class Simulation {
       piece.type,
       t.x + Math.cos(yaw) * offset,
       t.y + Math.sin(yaw) * offset,
-      floor + release.height,
+      floor + releaseHeight,
       {
         x: v.x + Math.cos(yaw) * horizontal,
         y: v.y + Math.sin(yaw) * horizontal,

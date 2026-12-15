@@ -303,6 +303,32 @@ describe('compileBlueprint', () => {
     expect(sim.snapshot().robots[0]!.velocity.x).toBeGreaterThan(0);
     sim.dispose();
   });
+
+  it('populates spec.elevator from an elevator part, and omits it otherwise', () => {
+    const elevator = starterCatalog().get('elevator')!;
+    const withElevator = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'Elevator bot',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'elevator', cell: [0, 2, 0] }, // adjacent to the module
+        ],
+        groups: [],
+      }),
+    );
+    expect(withElevator.roles.has('placer')).toBe(true);
+    expect(withElevator.spec.elevator).toEqual({
+      baseHeight: elevator.props.baseHeight,
+      reachHeight: elevator.props.reachHeight,
+      travelTime: elevator.props.travelTime,
+    });
+
+    // No elevator part: the optional block is absent, not undefined-assigned.
+    const noElevator = compileBlueprint(loadBlueprint(sampleBlueprint()));
+    expect(noElevator.spec.elevator).toBeUndefined();
+    expect('elevator' in noElevator.spec).toBe(false);
+  });
 });
 
 describe('hopper containment', () => {

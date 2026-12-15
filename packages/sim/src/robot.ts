@@ -7,6 +7,7 @@ import type { GamePack } from './pack';
  * All values are SI units; angles are radians.
  */
 const positive = z.number().positive();
+const nonNegativeNumber = z.number().nonnegative();
 
 export const RobotSpecSchema = z.object({
   frame: z.object({ length: positive, width: positive, height: positive }),
@@ -39,6 +40,26 @@ export const RobotSpecSchema = z.object({
     /** Launch angle above horizontal. */
     pitch: z.number(),
   }),
+  /**
+   * Optional pick-and-place elevator. When present, the robot can carry an
+   * attached piece straight up to a setpoint between baseHeight and reachHeight
+   * over travelTime seconds, then release it at the reached height. This is a
+   * Level-1 TIMED vertical move in the simulation (no physical carriage body).
+   * The next round's control-binding layer drives the elevator through the
+   * optional RobotInput.elevator field (hold-to-raise or toggle-to-setpoint);
+   * these are the actuation parameters it reads. Built conditionally and never
+   * assigned undefined (exactOptionalPropertyTypes).
+   */
+  elevator: z
+    .object({
+      /** Carriage rest height above the frame floor, in meters. */
+      baseHeight: nonNegativeNumber,
+      /** Top of travel above the frame floor, in meters. */
+      reachHeight: positive,
+      /** Seconds to traverse base->reach (the carriage speed). */
+      travelTime: positive,
+    })
+    .optional(),
 });
 
 export type RobotSpec = z.output<typeof RobotSpecSchema>;
@@ -53,6 +74,16 @@ export interface RobotInput {
   intake: boolean;
   /** A release happens once each time this changes from false to true. */
   release: boolean;
+  /**
+   * Optional elevator command, read only when the spec has an elevator. It is a
+   * target height (meters above the frame floor) the carriage moves toward over
+   * the elevator's travelTime. Omit (or leave it off IDLE_INPUT) to hold the
+   * carriage where it is. The next round's binding layer maps hold/toggle onto
+   * this: a hold-to-raise key can ramp the target up each tick, a toggle key can
+   * snap it to a saved setpoint. Kept optional so IDLE_INPUT stays valid for
+   * robots without an elevator (exactOptionalPropertyTypes: never undefined).
+   */
+  elevator?: { target: number };
 }
 
 export const IDLE_INPUT: RobotInput = Object.freeze({

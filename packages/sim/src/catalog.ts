@@ -242,6 +242,28 @@ export const STARTER_CATALOG: PartDefinition[] = [
     resizable: false,
   },
   {
+    id: 'elevator',
+    name: 'Elevator',
+    // An elevator carries an attached game piece straight up to a set height and
+    // releases it there, so it is a pick-and-place end effector like the arm
+    // gripper: both SET a piece at a position. Reusing the existing 'placer'
+    // role keeps the compile path and release derivation shared, instead of
+    // adding a one-off role for a single part. The actuation props below are the
+    // parameters a future control-binding layer will drive (hold-to-raise or
+    // toggle-to-setpoint): baseHeight is the carriage rest height, reachHeight is
+    // the top of travel, travelTime is the seconds to traverse base->reach (its
+    // speed), and placeAngle is the piece release orientation. No physical
+    // carriage is simulated: the move is a Level-1 timed vertical carry in
+    // simulation.ts, not a rigid body.
+    role: 'placer',
+    shape: { kind: 'box', size: [0.15, 0.15, 1.0] },
+    mass: 4.0,
+    currentDraw: 45,
+    props: { baseHeight: 0.1, reachHeight: 1.6, travelTime: 1.5, placeAngle: 0 },
+    hollow: false,
+    resizable: true,
+  },
+  {
     id: 'climber-hook',
     name: 'Climber hook',
     role: 'climber',
