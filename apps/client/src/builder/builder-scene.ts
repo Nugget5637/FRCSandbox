@@ -986,6 +986,9 @@ export class BuilderScene {
     if (!part) return false;
     const newCell: [number, number, number] = [last.cell[0], last.cell[1], last.cell[2] + delta];
     if (newCell[2] < 0 || !this.withinGrid(part, newCell)) return false;
+    // Only snapshot once we know the nudge will actually move the part, so a
+    // blocked (off-grid/floor) nudge leaves undo history untouched.
+    this.pushHistory();
     last.cell = newCell;
     last.mesh.position.z = this.dropZ(part, newCell, last.size);
     return true;

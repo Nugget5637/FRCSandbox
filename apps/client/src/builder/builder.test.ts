@@ -177,6 +177,34 @@ describe('BuilderScene', () => {
     expect(b.nudgeHeight(1)).toBe(false);
   });
 
+  it('records a nudgeHeight in undo history so undo/redo revert and replay it', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]);
+    const start = b.lastPlaced!.cell[2];
+    expect(b.nudgeHeight(1)).toBe(true);
+    expect(b.lastPlaced!.cell[2]).toBe(start + 1);
+    // Undo reverts just the nudge, leaving the part placed at its old height.
+    b.undo();
+    expect(b.partCount).toBe(1);
+    expect(b.lastPlaced!.cell[2]).toBe(start);
+    // Redo re-applies the nudge.
+    b.redo();
+    expect(b.partCount).toBe(1);
+    expect(b.lastPlaced!.cell[2]).toBe(start + 1);
+  });
+
+  it('a blocked nudgeHeight leaves undo history untouched', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // A
+    b.tryPlaceCell('swerve-module', [8, 8, 0]); // B
+    expect(b.partCount).toBe(2);
+    // Already on the floor: a downward nudge is blocked and must not snapshot.
+    expect(b.nudgeHeight(-1)).toBe(false);
+    // Undo therefore pops part B (the real last action), not a phantom nudge.
+    b.undo();
+    expect(b.partCount).toBe(1);
+  });
+
   it('only resizes parts the catalog marks resizable', () => {
     const b = new BuilderScene(16 / 9);
     b.tryPlaceCell('swerve-module', [0, 0, 0]);

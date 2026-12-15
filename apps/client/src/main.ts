@@ -232,6 +232,9 @@ view.addEventListener('contextmenu', (e) => {
 window.addEventListener('keydown', (e) => {
   if (mode !== 'build') return;
   if (e.code !== 'Escape') return;
+  // Leave Esc to the browser/input when a text field or slider is focused, to
+  // match the Ctrl/Delete listener's input-focus guard.
+  if (typingInInput(e)) return;
   // Esc precedence: exit an open container first, else clear a selected placed
   // part, else deselect the palette part.
   if (builder.activeContainerIndex !== null) {
