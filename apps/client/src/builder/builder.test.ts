@@ -72,6 +72,18 @@ describe('BuilderScene', () => {
     expect(b.hasDrivetrain()).toBe(true);
   });
 
+  it('accepts parts placed well inside the grid, including wide ones', () => {
+    const b = new BuilderScene(16 / 9);
+    // The center and near-center cells must be valid for every part, including
+    // the long roller intake and the big hopper. (Regression: a footprint offset
+    // bug rejected these even though they were visibly on the grid.)
+    // Each on its own, at the center, must be accepted (no overlap between runs).
+    for (const id of ['flywheel-shooter', 'roller-intake', 'hopper', 'swerve-module'] as const) {
+      const b = new BuilderScene(16 / 9);
+      expect(b.tryPlaceCell(id, [0, 0, 0]).ok).toBe(true);
+    }
+  });
+
   it('rejects a part that would fall off the grid', () => {
     const b = new BuilderScene(16 / 9);
     b.selectPart('swerve-module');

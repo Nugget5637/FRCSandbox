@@ -303,7 +303,12 @@ export class BuilderScene {
     (this.ghost.material as THREE.MeshLambertMaterial).color.setHex(ok ? GHOST_OK : GHOST_BAD);
   }
 
-  /** The cells a part occupies if its origin is at `cell`, as [x,y,z] ranges. */
+  /**
+   * The cells a part occupies, matching how it is drawn: centered on `cell` in
+   * x and y, and resting with its base at the cell's z level. This must agree
+   * with mesh/ghost positioning (center at cell*CELL_SIZE, base at dropZ) or the
+   * bounds and overlap checks won't match what the player sees.
+   */
   private occupiedCells(
     part: PartDefinition,
     cell: [number, number, number],
@@ -315,9 +320,11 @@ export class BuilderScene {
     const cx = Math.max(1, Math.round(fx / CELL_SIZE));
     const cy = Math.max(1, Math.round(fy / CELL_SIZE));
     const cz = Math.max(1, Math.round(fz / CELL_SIZE));
+    const halfX = Math.floor(cx / 2);
+    const halfY = Math.floor(cy / 2);
     return {
-      min: [cell[0], cell[1], cell[2]],
-      max: [cell[0] + cx - 1, cell[1] + cy - 1, cell[2] + cz - 1],
+      min: [cell[0] - halfX, cell[1] - halfY, cell[2]],
+      max: [cell[0] - halfX + cx - 1, cell[1] - halfY + cy - 1, cell[2] + cz - 1],
     };
   }
 
