@@ -173,6 +173,12 @@ view.addEventListener('pointermove', (e) => {
     builder.hover(ndc);
   }
 });
+/** Clears the palette selection in both the scene and the palette highlight. */
+function deselectPalette(): void {
+  builder.selectPart(null);
+  builderUI.clearPaletteSelection();
+}
+
 view.addEventListener('pointerup', (e) => {
   if (mode !== 'build') return;
   if (!dragMoved) {
@@ -182,26 +188,59 @@ view.addEventListener('pointerup', (e) => {
       const result = builder.tryPlaceInsideCursor(ndc);
       if (result.ok) refreshBuilder();
       else builderUI.toast(result.reason);
-    } else if (!builder.hasSelectedPart) {
-      // No part chosen: clicking a hopper opens it for interior placement.
-      const container = builder.containerUnderCursor(ndc);
-      if (container !== null && builder.enterContainer(container)) {
-        builderUI.showContainerMode('Hollow hopper');
-      }
-    } else {
+    } else if (builder.hasSelectedPart) {
+      // Placement mode: a left-click on the grid places the part. (Deselect is
+      // served by re-clicking the palette item, Esc, and right-click; see the
+      // contextmenu handler below.)
       const result = builder.tryPlace(ndc);
       if (result.ok) refreshBuilder();
       else builderUI.toast(result.reason);
+    } else {
+      // Nothing selected: clicking a placed hopper enters its interior; clicking
+      // any other placed part selects it; clicking empty space clears any
+      // placed selection.
+      const hit = builder.placedUnderCursor(ndc);
+      if (hit === null) {
+        builder.selectPlaced(null);
+      } else if (builder.isHollowContainer(hit) && builder.enterContainer(hit)) {
+        builder.selectPlaced(null);
+        builderUI.showContainerMode('Hollow hopper');
+      } else {
+        builder.selectPlaced(hit);
+      }
     }
   }
   dragging = false;
 });
 
-window.addEventListener('keydown', (e) => {
+// Right-click is an unambiguous "deselect / click empty to exit" gesture that
+// cannot collide with left-click-to-place: it exits the open container, else
+// clears the placed selection, else deselects the palette part.
+view.addEventListener('contextmenu', (e) => {
   if (mode !== 'build') return;
-  if (e.code === 'Escape' && builder.activeContainerIndex !== null) {
+  e.preventDefault();
+  if (builder.activeContainerIndex !== null) {
     builder.exitContainer();
     builderUI.showContainerMode(null);
+  } else if (builder.selectedIndex !== null) {
+    builder.selectPlaced(null);
+  } else if (builder.hasSelectedPart) {
+    deselectPalette();
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (mode !== 'build') return;
+  if (e.code !== 'Escape') return;
+  // Esc precedence: exit an open container first, else clear a selected placed
+  // part, else deselect the palette part.
+  if (builder.activeContainerIndex !== null) {
+    builder.exitContainer();
+    builderUI.showContainerMode(null);
+  } else if (builder.selectedIndex !== null) {
+    builder.selectPlaced(null);
+  } else if (builder.hasSelectedPart) {
+    deselectPalette();
   }
 });
 view.addEventListener('wheel', (e) => {

@@ -212,6 +212,8 @@ export class BuilderScene {
   private readonly groundPlane: THREE.Mesh;
   private ghost: THREE.Mesh | null = null;
   private selectedPartId: string | null = null;
+  /** Index into placed[] of the currently selected placed part, if any. */
+  private selectedPlacedIndex: number | null = null;
   /** Index of the hopper currently open for interior placement, if any. */
   private activeContainer: number | null = null;
 
@@ -285,6 +287,9 @@ export class BuilderScene {
 
   selectPart(partId: string | null): void {
     this.selectedPartId = partId;
+    // Choosing a palette part (or clearing it) is mutually exclusive with having
+    // a placed part selected: entering placement mode drops any placed selection.
+    if (partId !== null) this.selectPlaced(null);
     if (this.ghost) {
       this.scene.remove(this.ghost);
       this.ghost = null;
@@ -536,6 +541,19 @@ export class BuilderScene {
 
   /** The hollow placement under the cursor, for click-to-enter, or null. */
   containerUnderCursor(ndc: THREE.Vector2): number | null {
+    const index = this.placedUnderCursor(ndc);
+    if (index === null) return null;
+    return this.isHollowContainer(index) ? index : null;
+  }
+
+  /**
+   * The top-most placed part under the cursor, or null. Unlike
+   * containerUnderCursor this matches ALL top-level placed parts (not just
+   * hollow hoppers), so the selection model can pick any part to select; the
+   * hopper-enter path then asks isHollowContainer about the hit. Contained
+   * children (parentIndex set) are skipped, matching containerUnderCursor.
+   */
+  placedUnderCursor(ndc: THREE.Vector2): number | null {
     const cell = this.cellUnderCursor(ndc);
     if (!cell) return null;
     const probe = { min: [cell[0], cell[1]], max: [cell[0], cell[1]] };
@@ -543,7 +561,7 @@ export class BuilderScene {
     let bestTop = -Infinity;
     this.placed.forEach((p, i) => {
       const part = this.catalog.get(p.partId);
-      if (!part?.hollow || p.parentIndex !== undefined) return;
+      if (!part || p.parentIndex !== undefined) return;
       const b = this.occupiedCells(part, p.cell, p.size);
       const hit =
         probe.min[0]! <= b.max[0] &&
@@ -556,6 +574,45 @@ export class BuilderScene {
       }
     });
     return found;
+  }
+
+  /** True if the placement at `index` is a hollow container (enterable hopper). */
+  isHollowContainer(index: number): boolean {
+    const p = this.placed[index];
+    if (!p || p.parentIndex !== undefined) return false;
+    return this.catalog.get(p.partId)?.hollow === true;
+  }
+
+  // --- Selected placed part (the surface the clipboard ops build on) ---
+
+  /** Index into placed[] of the currently selected placed part, or null. */
+  get selectedIndex(): number | null {
+    return this.selectedPlacedIndex;
+  }
+
+  /**
+   * Selects (or clears, with null) a placed part by index. Selecting a placed
+   * part is mutually exclusive with palette placement mode: it clears any
+   * palette selection and its ghost. An out-of-range index clears the selection.
+   */
+  selectPlaced(index: number | null): void {
+    if (index === null) {
+      this.selectedPlacedIndex = null;
+      return;
+    }
+    if (index < 0 || index >= this.placed.length) {
+      this.selectedPlacedIndex = null;
+      return;
+    }
+    // Entering placed-selection drops palette placement mode.
+    if (this.selectedPartId !== null) this.selectPart(null);
+    this.selectedPlacedIndex = index;
+  }
+
+  /** Clears both the palette selection and the placed-part selection. */
+  deselectAll(): void {
+    this.selectPart(null);
+    this.selectedPlacedIndex = null;
   }
 
   /** Local-interior cell under the cursor for the active container, or null. */
@@ -821,6 +878,12 @@ export class BuilderScene {
     }
     // `placed` is readonly (the reference), so rebuild its contents in place.
     this.placed.splice(0, this.placed.length, ...survivors);
+    // Keep the placed-part selection pointing at the same part, or clear it if
+    // that part was removed; positional indices shift on a mid-list removal.
+    if (this.selectedPlacedIndex !== null) {
+      const moved = remap[this.selectedPlacedIndex] ?? -1;
+      this.selectedPlacedIndex = moved >= 0 ? moved : null;
+    }
     return keepIndex >= 0 ? (remap[keepIndex] ?? -1) : -1;
   }
 
@@ -850,6 +913,7 @@ export class BuilderScene {
   clear(): void {
     for (const p of this.placed) this.scene.remove(p.mesh);
     this.placed.length = 0;
+    this.selectedPlacedIndex = null;
   }
 
   /** Replaces the current build with the parts from a blueprint. */

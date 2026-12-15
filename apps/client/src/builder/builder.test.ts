@@ -408,6 +408,104 @@ describe('BuilderScene', () => {
     expect(out.placements[aChild.parentIndex!]!.partId).toBe('hopper');
   });
 
+  it('selectPart(null) deselects the palette part', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('swerve-module');
+    expect(b.hasSelectedPart).toBe(true);
+    b.selectPart(null);
+    expect(b.hasSelectedPart).toBe(false);
+  });
+
+  it('round-trips a placed-part selection and clears it', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // index 0
+    b.tryPlaceCell('swerve-module', [8, 8, 0]); // index 1
+    expect(b.selectedIndex).toBeNull();
+    b.selectPlaced(1);
+    expect(b.selectedIndex).toBe(1);
+    b.selectPlaced(null);
+    expect(b.selectedIndex).toBeNull();
+    // Out-of-range indices clear the selection rather than pointing at nothing.
+    b.selectPlaced(99);
+    expect(b.selectedIndex).toBeNull();
+  });
+
+  it('palette selection and placed-part selection are mutually exclusive', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // index 0
+    b.selectPlaced(0);
+    expect(b.selectedIndex).toBe(0);
+    // Choosing a palette part clears the placed selection (enters placement).
+    b.selectPart('swerve-module');
+    expect(b.selectedIndex).toBeNull();
+    expect(b.hasSelectedPart).toBe(true);
+    // Selecting a placed part again drops placement mode.
+    b.selectPlaced(0);
+    expect(b.hasSelectedPart).toBe(false);
+    expect(b.selectedIndex).toBe(0);
+  });
+
+  it('placedUnderCursor returns the top-most placed part under the cursor', () => {
+    const b = new BuilderScene(16 / 9);
+    // Two stacked parts under the cursor: a hopper (base) and an indexer on top.
+    // Placing via the cursor guarantees the parts land where the picker looks.
+    b.selectPart('hopper');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0
+    b.selectPart('indexer');
+    expect(b.placeAt(CENTER)).toBe(true); // index 1, stacked above the hopper
+    const hit = b.placedUnderCursor(CENTER);
+    // The picker returns the highest-topped part under the cursor (the indexer).
+    expect(hit).toBe(1);
+  });
+
+  it('keeps the placed-part selection valid when parts are removed', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [-8, -8, 0]); // index 0
+    b.tryPlaceCell('swerve-module', [8, 8, 0]); // index 1
+    b.selectPlaced(1);
+    b.undo(); // removes the tail (index 1), the selected part
+    expect(b.selectedIndex).toBeNull();
+
+    // Selecting a survivor and removing a later part keeps the selection pointed
+    // at the same part (indices are positional and shift on removal).
+    b.tryPlaceCell('swerve-module', [8, 8, 0]); // index 1 again
+    b.selectPlaced(0);
+    b.undo(); // removes index 1, not the selected index 0
+    expect(b.selectedIndex).toBe(0);
+
+    b.clear();
+    expect(b.selectedIndex).toBeNull();
+  });
+
+  it('makes the hopper-interior enter flow reachable via the picker', () => {
+    const b = new BuilderScene(16 / 9);
+    // With nothing selected, a placed hopper under the cursor is pickable and
+    // reports as a hollow container, so enterContainer on it succeeds.
+    b.selectPart('hopper');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0
+    b.selectPart(null);
+    expect(b.hasSelectedPart).toBe(false);
+    const hit = b.placedUnderCursor(CENTER);
+    expect(hit).toBe(0);
+    expect(b.isHollowContainer(hit!)).toBe(true);
+    expect(b.enterContainer(hit!)).toBe(true);
+    expect(b.activeContainerIndex).toBe(0);
+  });
+
+  it('a non-hollow placed part under the cursor selects rather than enters', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('swerve-module');
+    expect(b.placeAt(CENTER)).toBe(true); // index 0, not hollow
+    b.selectPart(null);
+    const hit = b.placedUnderCursor(CENTER);
+    expect(hit).toBe(0);
+    expect(b.isHollowContainer(hit!)).toBe(false);
+    // The selection-model wiring would call selectPlaced here, not enterContainer.
+    b.selectPlaced(hit!);
+    expect(b.selectedIndex).toBe(0);
+    expect(b.activeContainerIndex).toBeNull();
+  });
+
   it('a resized part occupies a footprint sized to the override', () => {
     const b = new BuilderScene(16 / 9);
     // A big resized plate under the next drop should raise the stack higher than

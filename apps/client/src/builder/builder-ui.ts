@@ -40,7 +40,8 @@ function displayValue(key: keyof Omit<RobotStats, 'roles'>, value: number): stri
 }
 
 export interface BuilderCallbacks {
-  onSelectPart(partId: string): void;
+  /** Selects a palette part for placement, or deselects when passed null. */
+  onSelectPart(partId: string | null): void;
   onUndo(): void;
   onClear(): void;
   onLoadStarter(): void;
@@ -87,6 +88,14 @@ export class BuilderUI {
         btn.className = 'builder-part';
         btn.textContent = part.name;
         btn.addEventListener('click', () => {
+          // Re-clicking the already-selected part deselects it (exits placement
+          // mode); clicking a different part switches the selection.
+          if (this.selectedButton === btn) {
+            btn.classList.remove('selected');
+            this.selectedButton = null;
+            cb.onSelectPart(null);
+            return;
+          }
           this.selectedButton?.classList.remove('selected');
           btn.classList.add('selected');
           this.selectedButton = btn;
@@ -195,6 +204,16 @@ export class BuilderUI {
       Number(this.resizeInputs.y.value) / 100,
       Number(this.resizeInputs.z.value) / 100,
     ]);
+  }
+
+  /**
+   * Clears the highlighted palette button without notifying onSelectPart. Used
+   * when deselection is driven from outside the palette (Esc, empty-space click)
+   * so the .selected highlight stays in sync with the scene's selection state.
+   */
+  clearPaletteSelection(): void {
+    this.selectedButton?.classList.remove('selected');
+    this.selectedButton = null;
   }
 
   /** Shows the resize panel seeded with a size (meters), or hides it. */
