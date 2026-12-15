@@ -20,7 +20,7 @@ function robotSpec(overrides: Partial<RobotSpec> = {}): RobotSpec {
     maxSpeed: 4.5,
     maxAcceleration: 6,
     maxTurnRate: 6,
-    intake: { reach: 0.25, width: 0.6, capacity: 1 },
+    intake: { reach: 0.25, width: 0.6, capacity: 1, rate: 4 },
     release: { height: 0.75, speed: 0.3, pitch: 0 },
     ...overrides,
   };
@@ -119,7 +119,7 @@ describe('REEFSCAPE pack data', () => {
     expect(() => new Simulation({ pack, robots: [entry(tall)] })).toThrow(/maxHeight/);
     const heavy = robotSpec({ mass: 53 });
     expect(() => new Simulation({ pack, robots: [entry(heavy)] })).toThrow(/maxMass/);
-    const twoCoral = robotSpec({ intake: { reach: 0.25, width: 0.6, capacity: 2 } });
+    const twoCoral = robotSpec({ intake: { reach: 0.25, width: 0.6, capacity: 2, rate: 4 } });
     expect(() => new Simulation({ pack, robots: [entry(twoCoral, 2)] })).toThrow(/limit is 1/);
   });
 });

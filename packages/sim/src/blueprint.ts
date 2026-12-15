@@ -486,6 +486,7 @@ export function compileBlueprint(
   let maxSpeed = 0;
   let intakeReach = 0;
   let intakeWidth = 0;
+  let intakeRate = 0;
   let capacity = 0;
   let shooter: PartDefinition | undefined;
 
@@ -531,6 +532,7 @@ export function compileBlueprint(
       case 'intake':
         intakeReach = Math.max(intakeReach, part.props.reach ?? 0.25);
         intakeWidth = Math.max(intakeWidth, part.props.width ?? 0.5);
+        intakeRate = Math.max(intakeRate, part.props.intakeRate ?? 3);
         break;
       case 'transport':
         capacity += Math.round((part.props.capacity ?? 0) * sizeScale);
@@ -562,6 +564,8 @@ export function compileBlueprint(
       reach: intakeReach || 0.25,
       width: intakeWidth || 0.5,
       capacity: Math.max(1, capacity || 1),
+      // 0 when no intake part is present, so the sim cannot acquire field pieces.
+      rate: intakeRate,
     },
     release: shooter
       ? {

@@ -714,6 +714,9 @@ export class Simulation {
 
   private tryIntake(robot: RobotRecord): void {
     const { frame, intake } = robot.entry.spec;
+    // No working intake part (rate 0) means the robot cannot acquire field
+    // pieces. It may still carry pieces it preloaded.
+    if (intake.rate <= 0) return;
     const t = robot.body.translation();
     const yaw = yawOf(robot.body);
     const cos = Math.cos(yaw);

@@ -22,7 +22,7 @@ function robotSpec(overrides: Partial<RobotSpec> = {}): RobotSpec {
     maxSpeed: 4.5,
     maxAcceleration: 6,
     maxTurnRate: 6,
-    intake: { reach: 0.25, width: 0.6, capacity: 40 },
+    intake: { reach: 0.25, width: 0.6, capacity: 40, rate: 4 },
     release: { height: 0.5, speed: 6, pitch: (60 * Math.PI) / 180 },
     ...overrides,
   };

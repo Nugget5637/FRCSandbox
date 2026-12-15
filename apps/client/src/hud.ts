@@ -2,8 +2,25 @@ import type { GamePack, SimEvent, SimSnapshot } from '@frcsandbox/sim';
 import { SIM_HZ } from '@frcsandbox/sim';
 
 /**
- * Draws the heads-up display (score, clock, hub status, event log, controls)
- * onto a 2D canvas layered over the 3D view.
+ * How the bottom-left storage indicator is drawn, from the robot's capacity.
+ * High-capacity robots (>= 3) show a running stored number; low-capacity
+ * pick-and-place robots (<= 2, e.g. REEFSCAPE) show a green/red light instead.
+ */
+export function storageDisplayMode(capacity: number): 'number' | 'light' {
+  return capacity >= 3 ? 'number' : 'light';
+}
+
+/**
+ * The storage light color for a low-capacity robot: green while a slot is open
+ * (held < capacity), red once the robot is full (held >= capacity).
+ */
+export function storageLightColor(held: number, capacity: number): 'green' | 'red' {
+  return held < capacity ? 'green' : 'red';
+}
+
+/**
+ * Draws the heads-up display (score, clock, hub status, event log, storage
+ * indicator, controls) onto a 2D canvas layered over the 3D view.
  */
 export class Hud {
   private readonly ctx: CanvasRenderingContext2D;
@@ -18,7 +35,12 @@ export class Hud {
     this.ctx = ctx;
   }
 
-  draw(snapshot: SimSnapshot, events: readonly SimEvent[], cameraLabel: string): void {
+  draw(
+    snapshot: SimSnapshot,
+    events: readonly SimEvent[],
+    cameraLabel: string,
+    storageCapacity: number,
+  ): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
@@ -61,6 +83,11 @@ export class Hud {
       ctx.fillText(text, w / 2, 54);
     }
 
+    // Storage indicator, bottom-left, just above the event log so the two do
+    // not overlap. A running number for roomy robots; a green/red light for
+    // low-capacity pick-and-place robots.
+    this.drawStorage(w, h, snapshot, storageCapacity);
+
     // Event log, bottom-left.
     ctx.textAlign = 'left';
     ctx.font = '12px ui-monospace, monospace';
@@ -76,6 +103,43 @@ export class Hud {
     ctx.textAlign = 'right';
     ctx.fillStyle = '#6b7280';
     ctx.fillText(this.controlsHint, w - 16, h - 16);
+  }
+
+  /**
+   * Draws the storage indicator at the bottom-left, above the event log. The
+   * held count is the controlled robot's stored pieces; capacity decides the
+   * form (running number vs. green/red light).
+   */
+  private drawStorage(w: number, h: number, snapshot: SimSnapshot, capacity: number): void {
+    void w;
+    const held = snapshot.robots[0]?.storedPieces.length ?? 0;
+    const ctx = this.ctx;
+    const x = 16;
+    const y = h - 112;
+    ctx.textAlign = 'left';
+
+    if (storageDisplayMode(capacity) === 'number') {
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillText(`STORED ${held}/${capacity}`, x, y);
+      return;
+    }
+
+    // Low-capacity: a labeled light that is green while a slot is open, red once full.
+    const color = storageLightColor(held, capacity);
+    const radius = 7;
+    const cx = x + radius;
+    const cy = y - radius + 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = color === 'green' ? '#22c55e' : '#ef4444';
+    ctx.fill();
+    ctx.fillStyle = '#e5e7eb';
+    ctx.font = 'bold 14px system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('STORAGE', cx + radius + 8, cy + 1);
+    ctx.textBaseline = 'alphabetic';
   }
 
   private remaining(time: number): number {

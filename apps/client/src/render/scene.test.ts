@@ -22,7 +22,7 @@ const robot: RobotEntry = {
     maxSpeed: 4.5,
     maxAcceleration: 6,
     maxTurnRate: 6,
-    intake: { reach: 0.25, width: 0.6, capacity: 40 },
+    intake: { reach: 0.25, width: 0.6, capacity: 40, rate: 4 },
     release: { height: 0.5, speed: 6.4, pitch: (70 * Math.PI) / 180 },
   },
   start: { x: 2, y: 4.0345, yaw: 0 },

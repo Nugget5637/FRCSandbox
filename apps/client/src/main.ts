@@ -490,7 +490,7 @@ function frame(now: number): void {
   field.update(snapshot);
   if (snapshot.robots[0]) cameras.update({ pack, robot: snapshot.robots[0], dt });
   renderer.render(field.scene, cameras.camera);
-  hud.draw(snapshot, sim.getEvents(), cameras.label());
+  hud.draw(snapshot, sim.getEvents(), cameras.label(), robot.spec.intake.capacity);
 
   requestAnimationFrame(frame);
 }

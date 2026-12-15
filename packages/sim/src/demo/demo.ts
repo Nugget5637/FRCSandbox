@@ -18,7 +18,7 @@ export const DEMO_ROBOT_SPEC: RobotSpec = {
   maxSpeed: 4,
   maxAcceleration: 8,
   maxTurnRate: 6,
-  intake: { reach: 0.25, width: 0.8, capacity: 3 },
+  intake: { reach: 0.25, width: 0.8, capacity: 3, rate: 4 },
   release: { height: 0.3, speed: 3, pitch: 0 },
 };
 

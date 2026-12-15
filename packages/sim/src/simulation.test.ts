@@ -131,6 +131,38 @@ describe('Simulation', () => {
     sim.dispose();
   });
 
+  it('acquires a field piece only when the intake rate is nonzero', async () => {
+    // Drives the robot onto the ball with intake held for a few seconds, then
+    // reports whether anything was picked up.
+    async function collect(spec: typeof TEST_ROBOT_SPEC) {
+      const sim = await createSimulation({ pack: testArena(), robots: [testRobot({ spec })] });
+      for (let i = 0; i < 3 * SIM_HZ; i++) {
+        const snap = sim.snapshot();
+        const robot = snap.robots[0]!;
+        const { drive } = driveToward(snap, robot.id, 2.4, 2.5);
+        sim.step({
+          [robot.id]: input({ drive: { x: Math.max(drive.x, 0.4), y: drive.y }, intake: true }),
+        });
+        if (sim.snapshot().robots[0]!.storedPieces.length > 0) break;
+      }
+      const stored = sim.snapshot().robots[0]!.storedPieces.length;
+      const acquired = sim.getEvents().some((e) => e.type === 'pieceAcquired');
+      sim.dispose();
+      return { stored, acquired };
+    }
+
+    const withIntake = await collect({ ...TEST_ROBOT_SPEC, intake: { ...TEST_ROBOT_SPEC.intake } });
+    expect(withIntake.stored).toBe(1);
+    expect(withIntake.acquired).toBe(true);
+
+    const noIntake = await collect({
+      ...TEST_ROBOT_SPEC,
+      intake: { ...TEST_ROBOT_SPEC.intake, rate: 0 },
+    });
+    expect(noIntake.stored).toBe(0);
+    expect(noIntake.acquired).toBe(false);
+  });
+
   it('scores teleop points after autonomous ends', async () => {
     const pack = testArena();
     const sim = runScoringScript(

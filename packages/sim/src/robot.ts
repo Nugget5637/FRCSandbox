@@ -26,6 +26,12 @@ export const RobotSpecSchema = z.object({
     /** Width of the capture area, centered on the robot. */
     width: positive,
     capacity: z.number().int().positive(),
+    /**
+     * Pieces acquired per second by the intake. A rate of 0 means the robot has
+     * no working intake part, so it cannot acquire pieces from the field (it may
+     * still carry preloaded pieces). Defaults to 0.
+     */
+    rate: z.number().nonnegative().default(0),
   }),
   release: z.object({
     height: positive,

@@ -73,6 +73,36 @@ describe('compileBlueprint', () => {
     expect(totalCurrent).toBeGreaterThan(0);
   });
 
+  it('sets intake.rate to 0 without an intake part and > 0 with a roller-intake', () => {
+    const noIntake = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'No intake',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'swerve-module', cell: [20, 0, 0] },
+        ],
+        groups: [],
+      }),
+    );
+    expect(noIntake.roles.has('intake')).toBe(false);
+    expect(noIntake.spec.intake.rate).toBe(0);
+
+    const withIntake = compileBlueprint(
+      loadBlueprint({
+        formatVersion: 1,
+        name: 'With intake',
+        placements: [
+          { partId: 'swerve-module', cell: [0, 0, 0] },
+          { partId: 'roller-intake', cell: [0, 2, 0] }, // adjacent to the module
+        ],
+        groups: [],
+      }),
+    );
+    expect(withIntake.roles.has('intake')).toBe(true);
+    expect(withIntake.spec.intake.rate).toBeGreaterThan(0);
+  });
+
   it('derives the frame from the parts bounding box', () => {
     const { spec } = compileBlueprint(loadBlueprint(sampleBlueprint()));
     // Modules span 20 cells in x and y.
