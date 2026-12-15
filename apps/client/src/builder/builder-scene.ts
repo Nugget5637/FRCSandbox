@@ -53,6 +53,21 @@ export interface PlacedPartView {
   mesh: THREE.Mesh;
 }
 
+/**
+ * A copied placement held on the internal clipboard: the plain placement data
+ * (no mesh), with `parentIndex` rewritten to index WITHIN the clipboard array
+ * so a copied container and its children stay linked independently of their
+ * original placed[] slots.
+ */
+interface ClipboardPlacement {
+  partId: string;
+  cell: [number, number, number];
+  orientation: number;
+  group?: string;
+  size?: [number, number, number];
+  parentIndex?: number;
+}
+
 function partFootprint(
   part: PartDefinition,
   sizeOverride?: readonly [number, number, number],
@@ -214,8 +229,33 @@ export class BuilderScene {
   private selectedPartId: string | null = null;
   /** Index into placed[] of the currently selected placed part, if any. */
   private selectedPlacedIndex: number | null = null;
+  /**
+   * Extra selected placed indices beyond the primary selectedPlacedIndex, used
+   * by select-all / multi-select. The full selection is selectedPlacedIndex (if
+   * any) plus these; kept disjoint so the clipboard and delete can walk it.
+   */
+  private selectedPlacedExtra: number[] = [];
   /** Index of the hopper currently open for interior placement, if any. */
   private activeContainer: number | null = null;
+
+  /**
+   * Undo/redo history. Each mutating action snapshots the whole build as a
+   * blueprint onto `undoStack` BEFORE it changes anything; undo() restores that
+   * snapshot (pushing the current state onto `redoStack`), redo() replays from
+   * `redoStack`. Any new mutating action clears `redoStack`, so redo only ever
+   * replays states that were themselves undone.
+   */
+  private readonly undoStack: RobotBlueprint[] = [];
+  private readonly redoStack: RobotBlueprint[] = [];
+
+  /**
+   * Internal builder clipboard (NOT the OS clipboard): deep copies of the
+   * copied placements as plain data. A copied container is stored with its
+   * children, each child's `parentIndex` pointing at the container's position
+   * WITHIN this clipboard array (not the live placed[] slot), so paste can
+   * remap it to the freshly-appended parent.
+   */
+  private clipboard: ClipboardPlacement[] = [];
 
   // Orbit state.
   private orbit = { theta: Math.PI / 4, phi: Math.PI / 3.2, radius: 2.2 };
@@ -505,6 +545,7 @@ export class BuilderScene {
   }
 
   private addPlacement(part: PartDefinition, cell: [number, number, number], group?: string): void {
+    this.pushHistory();
     const mesh = buildPartMesh(part);
     mesh.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, this.dropZ(part, cell));
     this.scene.add(mesh);
@@ -596,6 +637,8 @@ export class BuilderScene {
    * palette selection and its ghost. An out-of-range index clears the selection.
    */
   selectPlaced(index: number | null): void {
+    // Any single-selection also collapses a prior multi-selection.
+    this.selectedPlacedExtra = [];
     if (index === null) {
       this.selectedPlacedIndex = null;
       return;
@@ -609,10 +652,193 @@ export class BuilderScene {
     this.selectedPlacedIndex = index;
   }
 
+  /**
+   * Every placed index currently selected: the primary selection plus any extra
+   * indices from select-all / multi-select, in ascending order with no repeats.
+   * Returns an empty list when nothing is selected.
+   */
+  get selectedIndices(): number[] {
+    const set = new Set<number>(this.selectedPlacedExtra);
+    if (this.selectedPlacedIndex !== null) set.add(this.selectedPlacedIndex);
+    return [...set].sort((a, b) => a - b);
+  }
+
   /** Clears both the palette selection and the placed-part selection. */
   deselectAll(): void {
     this.selectPart(null);
     this.selectedPlacedIndex = null;
+    this.selectedPlacedExtra = [];
+  }
+
+  /**
+   * Selects every top-level placed part. Contained children (parentIndex set)
+   * are left out of the explicit selection: they travel with their container on
+   * copy/cut/delete, so adding them here would double-count. The first top-level
+   * part becomes the primary selection; the rest go into the multi-selection.
+   */
+  selectAll(): void {
+    if (this.selectedPartId !== null) this.selectPart(null);
+    const topLevel = this.placed
+      .map((p, i) => (p.parentIndex === undefined ? i : -1))
+      .filter((i) => i >= 0);
+    if (topLevel.length === 0) {
+      this.selectedPlacedIndex = null;
+      this.selectedPlacedExtra = [];
+      return;
+    }
+    this.selectedPlacedIndex = topLevel[0]!;
+    this.selectedPlacedExtra = topLevel.slice(1);
+  }
+
+  // --- Internal clipboard (copy / cut / paste / delete) ---
+
+  /**
+   * Copies the selected placed part(s) to the internal clipboard as plain data.
+   * `indices` overrides the current selection (used by select-all callers). For
+   * each copied container every child placement (parentIndex pointing at it) is
+   * copied too, with its clipboard parentIndex rewritten to the container's
+   * position within the clipboard array, so paste can relink the copied children
+   * to the freshly-appended container. Children are only copied once, with their
+   * container; a child picked directly (without its container) is skipped, since
+   * a contained part has no meaning without its hopper.
+   */
+  copyPlaced(indices?: Iterable<number>): void {
+    const roots = indices !== undefined ? [...indices] : this.selectedIndices;
+    // Keep only top-level roots; a contained child travels with its container.
+    const topRoots = roots.filter((i) => {
+      const p = this.placed[i];
+      return p !== undefined && p.parentIndex === undefined;
+    });
+    const clip: ClipboardPlacement[] = [];
+    for (const rootIndex of topRoots) {
+      const root = this.placed[rootIndex];
+      if (!root) continue;
+      const clipParentPos = clip.length;
+      clip.push(this.toClipboard(root));
+      // Copy the container's children, pointing them at the container's clip pos.
+      this.placed.forEach((child) => {
+        if (child.parentIndex !== rootIndex) return;
+        clip.push({ ...this.toClipboard(child), parentIndex: clipParentPos });
+      });
+    }
+    this.clipboard = clip;
+  }
+
+  /** Plain-data copy of a placement (no mesh, no parentIndex). */
+  private toClipboard(view: PlacedPartView): ClipboardPlacement {
+    const out: ClipboardPlacement = {
+      partId: view.partId,
+      cell: [...view.cell],
+      orientation: view.orientation,
+    };
+    if (view.group !== undefined) out.group = view.group;
+    if (view.size !== undefined) out.size = [...view.size];
+    return out;
+  }
+
+  /**
+   * Pastes the clipboard contents as NEW placements and selects them. A single
+   * top-level part is offset by a couple of cells in x/y so the copy is visibly
+   * separate and selectable; a container is appended first, then each copied
+   * child is appended with a FRESH parentIndex pointing at the newly-appended
+   * container (not the original). Multi-item clipboards keep each child linked
+   * to its own pasted parent. No-op (no history) when the clipboard is empty.
+   */
+  pastePlaced(): void {
+    if (this.clipboard.length === 0) return;
+    this.pushHistory();
+    const PASTE_OFFSET = 2; // cells, so the pasted copy does not hide the original
+    // Map each clipboard position to the placed[] slot it lands in, so children
+    // can resolve their (clipboard) parentIndex to the pasted parent's slot.
+    const clipPosToSlot: number[] = new Array(this.clipboard.length).fill(-1);
+    const pastedSlots: number[] = [];
+    this.clipboard.forEach((item, clipPos) => {
+      const part = this.catalog.get(item.partId);
+      if (!part) return;
+      if (item.parentIndex === undefined) {
+        // Top-level part: offset so it is visibly separate, then append.
+        const cell: [number, number, number] = [
+          item.cell[0] + PASTE_OFFSET,
+          item.cell[1] + PASTE_OFFSET,
+          item.cell[2],
+        ];
+        const mesh = buildPartMesh(part, item.size);
+        mesh.position.set(
+          cell[0] * CELL_SIZE,
+          cell[1] * CELL_SIZE,
+          this.dropZ(part, cell, item.size),
+        );
+        this.scene.add(mesh);
+        const view: PlacedPartView = { partId: part.id, cell, orientation: item.orientation, mesh };
+        if (item.group !== undefined) view.group = item.group;
+        if (item.size !== undefined) view.size = item.size;
+        clipPosToSlot[clipPos] = this.placed.length;
+        pastedSlots.push(this.placed.length);
+        this.placed.push(view);
+      } else {
+        // Contained child: resolve its clipboard parent to the pasted slot.
+        const parentSlot = clipPosToSlot[item.parentIndex] ?? -1;
+        if (parentSlot < 0) return;
+        const parent = this.placed[parentSlot];
+        const parentPart = parent ? this.catalog.get(parent.partId) : undefined;
+        if (!parent || !parentPart) return;
+        const mesh = buildPartMesh(part, item.size);
+        mesh.position.copy(
+          this.containedWorldPosition(parent, parentPart, part, item.cell, item.size),
+        );
+        this.scene.add(mesh);
+        const view: PlacedPartView = {
+          partId: part.id,
+          cell: [...item.cell],
+          orientation: item.orientation,
+          parentIndex: parentSlot,
+          mesh,
+        };
+        if (item.group !== undefined) view.group = item.group;
+        if (item.size !== undefined) view.size = item.size;
+        clipPosToSlot[clipPos] = this.placed.length;
+        this.placed.push(view);
+      }
+    });
+    // Select the pasted top-level parts (children travel with their container).
+    this.selectedPlacedExtra = [];
+    if (pastedSlots.length === 0) {
+      this.selectedPlacedIndex = null;
+    } else {
+      this.selectedPlacedIndex = pastedSlots[0]!;
+      this.selectedPlacedExtra = pastedSlots.slice(1);
+    }
+  }
+
+  /**
+   * Copies the current selection to the clipboard, then deletes it. The copy
+   * captures container children, so a cut hopper can be pasted back whole.
+   */
+  cutPlaced(): void {
+    const selection = this.selectedIndices;
+    if (selection.length === 0) return;
+    this.copyPlaced(selection);
+    this.deleteSelected();
+  }
+
+  /**
+   * Removes the selected placed part(s). Routes through removePlacedIndices so a
+   * selected hopper cascade-removes its contents and surviving parentIndex
+   * pointers re-index. Clears the active container if it was removed. No-op (no
+   * history) when nothing is selected.
+   */
+  deleteSelected(): void {
+    const selection = this.selectedIndices;
+    if (selection.length === 0) return;
+    this.pushHistory();
+    const keep = this.activeContainer;
+    const movedContainer = this.removePlacedIndices(selection, keep ?? -1);
+    if (keep !== null) {
+      // The container was removed if it was in the selection or cascaded out.
+      this.activeContainer = movedContainer >= 0 ? movedContainer : null;
+    }
+    // removePlacedIndices already re-indexed/cleared the selection; a deleted
+    // primary selection becomes null there, so no extra clearing is needed.
   }
 
   /** Local-interior cell under the cursor for the active container, or null. */
@@ -725,6 +951,7 @@ export class BuilderScene {
     });
     if (overlap) return { ok: false, reason: `${child.name} overlaps another part inside.` };
 
+    this.pushHistory();
     const mesh = buildPartMesh(child);
     mesh.position.copy(
       this.containedWorldPosition(parent, parentPart, child, placedCell, undefined),
@@ -781,6 +1008,7 @@ export class BuilderScene {
     if (!view) return false;
     const part = this.catalog.get(view.partId);
     if (!part?.resizable) return false;
+    this.pushHistory();
     view.size = size;
     this.scene.remove(view.mesh);
     view.mesh = buildPartMesh(part, size);
@@ -884,6 +1112,10 @@ export class BuilderScene {
       const moved = remap[this.selectedPlacedIndex] ?? -1;
       this.selectedPlacedIndex = moved >= 0 ? moved : null;
     }
+    // Re-index (and drop removed) the multi-selection extras the same way.
+    this.selectedPlacedExtra = this.selectedPlacedExtra
+      .map((i) => remap[i] ?? -1)
+      .filter((i) => i >= 0);
     return keepIndex >= 0 ? (remap[keepIndex] ?? -1) : -1;
   }
 
@@ -893,27 +1125,56 @@ export class BuilderScene {
     return part ? partFootprint(part) : null;
   }
 
-  /** Removes the most recently placed part. */
+  // --- Undo/redo history ---
+
+  /**
+   * Records the current build as a snapshot on the undo stack and clears the
+   * redo stack. Called at the start of every public mutating action (place,
+   * place-inside, resize, delete, paste/cut) so undo() can restore the state
+   * from just before it. Clearing redo here enforces the usual editor rule:
+   * doing anything new after an undo discards the redone-forward history.
+   */
+  private pushHistory(): void {
+    this.undoStack.push(this.toBlueprint('history'));
+    this.redoStack.length = 0;
+  }
+
+  /**
+   * Restores the previous snapshot, undoing the last mutating action. The
+   * current state is pushed onto the redo stack first so redo() can replay it.
+   * Selection and the active container reset on restore (loadBlueprint rebuilds
+   * placed[] from scratch); this is acceptable for an undo. No-op with no
+   * history. Keeps the long-standing public signature the Undo button relies on.
+   */
   undo(): void {
-    if (this.placed.length === 0) return;
-    const removedIndex = this.placed.length - 1;
-    // Containment guard: removing the tail part cascade-removes any child that
-    // still points at it (contents sit at a higher index than their hopper, so
-    // the tail-only pop normally matches none; this is a safety net). Route
-    // through removePlacedIndices so surviving parts' positional parentIndex
-    // pointers are re-indexed after the removal, and track where the active
-    // container moves to.
-    const keep = this.activeContainer;
-    const movedContainer = this.removePlacedIndices([removedIndex], keep ?? -1);
-    if (keep !== null) {
-      this.activeContainer = movedContainer >= 0 ? movedContainer : null;
-    }
+    const previous = this.undoStack.pop();
+    if (previous === undefined) return;
+    this.redoStack.push(this.toBlueprint('history'));
+    this.restoreSnapshot(previous);
+  }
+
+  /** Replays the most recently undone snapshot, if any. */
+  redo(): void {
+    const next = this.redoStack.pop();
+    if (next === undefined) return;
+    this.undoStack.push(this.toBlueprint('history'));
+    this.restoreSnapshot(next);
+  }
+
+  /** Restores a history snapshot without touching the undo/redo stacks. */
+  private restoreSnapshot(blueprint: RobotBlueprint): void {
+    // loadBlueprint clears placed[], the selection, and the active container.
+    this.loadBlueprint(blueprint);
+    this.selectedPlacedIndex = null;
+    this.selectedPlacedExtra = [];
+    this.activeContainer = null;
   }
 
   clear(): void {
     for (const p of this.placed) this.scene.remove(p.mesh);
     this.placed.length = 0;
     this.selectedPlacedIndex = null;
+    this.selectedPlacedExtra = [];
   }
 
   /** Replaces the current build with the parts from a blueprint. */

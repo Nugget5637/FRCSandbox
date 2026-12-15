@@ -243,6 +243,78 @@ window.addEventListener('keydown', (e) => {
     deselectPalette();
   }
 });
+
+/** True when a keystroke should be left to a focused text/slider input. */
+function typingInInput(e: KeyboardEvent): boolean {
+  const el = (e.target instanceof HTMLElement ? e.target : document.activeElement) ?? null;
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return el instanceof HTMLElement && el.isContentEditable;
+}
+
+// Standard Ctrl/Cmd editing shortcuts for the builder, acting on the selection
+// model: undo/redo, copy/cut/paste the selected placed part(s), select-all, and
+// delete. Gated on build mode and ignored while typing in an input/slider; only
+// the combos the builder actually handles call preventDefault, so unrelated
+// browser shortcuts are untouched.
+window.addEventListener('keydown', (e) => {
+  if (mode !== 'build') return;
+  if (typingInInput(e)) return;
+
+  // Delete/Backspace remove the current selection (no modifier needed).
+  if ((e.code === 'Delete' || e.code === 'Backspace') && !e.ctrlKey && !e.metaKey) {
+    if (builder.selectedIndex !== null) {
+      e.preventDefault();
+      builder.deleteSelected();
+      refreshBuilder();
+    }
+    return;
+  }
+
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mod) return;
+
+  switch (e.code) {
+    case 'KeyZ': {
+      e.preventDefault();
+      if (e.shiftKey) builder.redo();
+      else builder.undo();
+      refreshBuilder();
+      break;
+    }
+    case 'KeyY': {
+      e.preventDefault();
+      builder.redo();
+      refreshBuilder();
+      break;
+    }
+    case 'KeyC': {
+      e.preventDefault();
+      builder.copyPlaced();
+      break;
+    }
+    case 'KeyX': {
+      e.preventDefault();
+      builder.cutPlaced();
+      refreshBuilder();
+      break;
+    }
+    case 'KeyV': {
+      e.preventDefault();
+      builder.pastePlaced();
+      refreshBuilder();
+      break;
+    }
+    case 'KeyA': {
+      e.preventDefault(); // otherwise the browser selects all page text
+      builder.selectAll();
+      break;
+    }
+    default:
+      break;
+  }
+});
 view.addEventListener('wheel', (e) => {
   if (mode !== 'build') return;
   e.preventDefault();

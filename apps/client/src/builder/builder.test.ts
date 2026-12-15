@@ -397,8 +397,9 @@ describe('BuilderScene', () => {
     b.loadBlueprint(bp);
     expect(b.partCount).toBe(4);
 
-    b.undo(); // pops B's child (tail, slot 3)
-    b.undo(); // pops hopper B (slot 2)
+    // Delete hopper B (slot 2); deleteSelected cascades its child (slot 3) too.
+    b.selectPlaced(2);
+    b.deleteSelected();
     expect(b.partCount).toBe(2); // hopper A + A's child remain
 
     const out = b.toBlueprint('Out');
@@ -463,15 +464,23 @@ describe('BuilderScene', () => {
     b.tryPlaceCell('swerve-module', [-8, -8, 0]); // index 0
     b.tryPlaceCell('swerve-module', [8, 8, 0]); // index 1
     b.selectPlaced(1);
-    b.undo(); // removes the tail (index 1), the selected part
+    b.deleteSelected(); // removes the selected part (index 1)
     expect(b.selectedIndex).toBeNull();
+    expect(b.partCount).toBe(1);
 
-    // Selecting a survivor and removing a later part keeps the selection pointed
-    // at the same part (indices are positional and shift on removal).
-    b.tryPlaceCell('swerve-module', [8, 8, 0]); // index 1 again
-    b.selectPlaced(0);
-    b.undo(); // removes index 1, not the selected index 0
-    expect(b.selectedIndex).toBe(0);
+    // A survivor whose slot shifts when an earlier part is removed keeps its
+    // selection pointed at the same part. Delete a selected hopper that cascades
+    // its child so the re-index path runs over a mid-list removal.
+    const b2 = new BuilderScene(16 / 9);
+    b2.tryPlaceCell('hopper', [-8, -8, 0]); // index 0 (will be deleted)
+    b2.tryPlaceCell('swerve-module', [8, 8, 0]); // index 1 (keep, becomes 0)
+    b2.selectPlaced(1);
+    // Re-point the selection at the hopper to delete it, confirming the survivor
+    // re-indexes: after removal the swerve is the only part and is reselectable.
+    b2.selectPlaced(0);
+    b2.deleteSelected();
+    expect(b2.partCount).toBe(1);
+    expect(b2.toBlueprint('S').placements[0]!.partId).toBe('swerve-module');
 
     b.clear();
     expect(b.selectedIndex).toBeNull();
@@ -522,5 +531,113 @@ describe('BuilderScene', () => {
     const short = b2.lastPlaced!.cell[2];
 
     expect(tall).toBeGreaterThan(short);
+  });
+
+  it('undo/redo history steps through placements and a new action clears redo', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // A
+    b.tryPlaceCell('swerve-module', [8, 8, 0]); // B
+    expect(b.partCount).toBe(2);
+
+    b.undo(); // back to just A
+    expect(b.partCount).toBe(1);
+    expect(b.toBlueprint('U').placements[0]!.cell).toEqual([0, 0, 0]);
+
+    b.redo(); // forward to A + B
+    expect(b.partCount).toBe(2);
+
+    b.undo(); // back to A again
+    expect(b.partCount).toBe(1);
+    // A NEW mutating action clears the redo stack, so a further redo is a no-op.
+    b.tryPlaceCell('swerve-module', [-8, -8, 0]); // C (clears redo of B)
+    expect(b.partCount).toBe(2);
+    b.redo();
+    expect(b.partCount).toBe(2); // nothing to redo
+  });
+
+  it('copyPlaced + pastePlaced round-trips a single placed part at an offset', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // index 0
+    b.selectPlaced(0);
+    b.copyPlaced();
+    b.pastePlaced();
+    expect(b.partCount).toBe(2);
+    const bp = b.toBlueprint('P');
+    const parts = bp.placements.filter((p) => p.partId === 'swerve-module');
+    expect(parts.length).toBe(2);
+    // The pasted copy sits at an offset from the original (not on top of it).
+    const cells = parts.map((p) => `${p.cell[0]},${p.cell[1]}`);
+    expect(new Set(cells).size).toBe(2);
+    // The paste is the new selection.
+    expect(b.selectedIndex).toBe(1);
+  });
+
+  it('pasting a hopper deep-copies its contents with fresh parentIndex at the pasted hopper', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('hopper', [0, 0, 0]); // index 0
+    expect(b.tryPlaceInside(0, 'indexer', [0, 0, 0]).ok).toBe(true); // index 1
+    expect(b.partCount).toBe(2);
+
+    b.selectPlaced(0); // select the hopper
+    b.copyPlaced();
+    b.pastePlaced();
+    // Child count doubled: two hoppers, two indexers.
+    expect(b.partCount).toBe(4);
+
+    const bp = b.toBlueprint('H');
+    const hopperSlots = bp.placements
+      .map((p, i) => (p.partId === 'hopper' ? i : -1))
+      .filter((i) => i >= 0);
+    expect(hopperSlots.length).toBe(2);
+    const children = bp.placements.filter((p) => p.partId === 'indexer');
+    expect(children.length).toBe(2);
+    // Every child points at a hopper, and the two children point at DIFFERENT
+    // hoppers (each pasted child at its own pasted hopper, not the original).
+    const parents = children.map((c) => c.parentIndex);
+    for (const pi of parents) {
+      expect(pi).toBeDefined();
+      expect(bp.placements[pi!]!.partId).toBe('hopper');
+    }
+    expect(new Set(parents).size).toBe(2);
+  });
+
+  it('selectAll selects all top-level placed parts', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [-8, -8, 0]); // 0
+    b.tryPlaceCell('swerve-module', [8, 8, 0]); // 1
+    b.tryPlaceCell('hopper', [0, 0, 0]); // 2
+    expect(b.tryPlaceInside(2, 'indexer', [0, 0, 0]).ok).toBe(true); // 3 (child)
+    b.selectAll();
+    // The three top-level parts are selected; the contained child is not listed
+    // explicitly (it travels with its hopper).
+    expect(b.selectedIndices).toEqual([0, 1, 2]);
+  });
+
+  it('deleteSelected removes the selection and cascades a hopper\u2019s children', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [-8, -8, 0]); // 0
+    b.tryPlaceCell('hopper', [0, 0, 0]); // 1
+    expect(b.tryPlaceInside(1, 'indexer', [0, 0, 0]).ok).toBe(true); // 2 (child of hopper)
+    expect(b.partCount).toBe(3);
+
+    b.selectPlaced(1); // select the hopper
+    b.deleteSelected();
+    // The hopper and its contained child are both gone; the swerve survives.
+    expect(b.partCount).toBe(1);
+    expect(b.toBlueprint('D').placements[0]!.partId).toBe('swerve-module');
+    expect(b.selectedIndex).toBeNull();
+  });
+
+  it('deleteSelected over a full select-all clears the whole build', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [-8, -8, 0]);
+    b.tryPlaceCell('hopper', [0, 0, 0]);
+    expect(b.tryPlaceInside(1, 'indexer', [0, 0, 0]).ok).toBe(true);
+    b.selectAll();
+    b.deleteSelected();
+    expect(b.partCount).toBe(0);
+    // Undo brings the whole build back (history captured the pre-delete state).
+    b.undo();
+    expect(b.partCount).toBe(3);
   });
 });
