@@ -44,12 +44,10 @@ describe('BuilderScene', () => {
 
   it('auto-stacks a part onto whatever already sits under its footprint', () => {
     const b = new BuilderScene(16 / 9);
-    // A hopper occupies many cells, so a second part at the same spot stacks on
-    // top of it rather than being rejected for overlap.
-    b.selectPart('hopper');
-    expect(b.placeAt(CENTER)).toBe(true);
-    b.selectPart('indexer');
-    expect(b.placeAt(CENTER)).toBe(true); // rests on the hopper's top
+    // A hopper occupies many cells, so a second part dropped over the same
+    // footprint stacks on top of it rather than being rejected for overlap.
+    expect(b.tryPlaceCell('hopper', [0, 0, 0]).ok).toBe(true);
+    expect(b.tryPlaceCell('indexer', [0, 0, 0]).ok).toBe(true); // rests on the hopper's top
     expect(b.partCount).toBe(2);
     // The indexer's cell z must clear the hopper (which is ~8 cells tall).
     const bp = b.toBlueprint('T');
@@ -520,17 +518,20 @@ describe('BuilderScene', () => {
 
   it('picks the cell of the placed part under the cursor, not the empty cell behind it', () => {
     const b = new BuilderScene(16 / 9);
-    // A swerve module under the cursor. Picking must return the module's own x/y
-    // cell (so a new part previews/places on top of it), honoring geometry rather
-    // than projecting onto the bare z=0 grid behind the part.
+    // Looking down from (near) top-down, the cursor over a module is on its TOP
+    // face, so picking returns the module's own x/y cell and a second part
+    // stacks on top of it, honoring geometry rather than projecting onto the
+    // bare z=0 grid behind the part.
+    b.orbitBy(0, -Math.PI); // drive the elevation to its top-down clamp
     b.selectPart('swerve-module');
     expect(b.placeAt(CENTER)).toBe(true); // index 0, at the picked grid cell
     const moduleCell = b.lastPlaced!.cell;
     const picked = b.pickCell(CENTER)!;
     expect(picked[0]).toBe(moduleCell[0]);
     expect(picked[1]).toBe(moduleCell[1]);
-    // Placing a second part through the cursor stacks it strictly on top of the
-    // module, resting on the module's top cell (not phasing in at z=0).
+    // Placing a second part through the cursor (on the module's top face) stacks
+    // it strictly on top of the module, resting on its top (not phasing in at
+    // z=0).
     const moduleTop = b.occupiedTopZ(0);
     b.selectPart('indexer');
     expect(b.placeAt(CENTER)).toBe(true); // index 1
@@ -551,7 +552,9 @@ describe('BuilderScene', () => {
   it('placedUnderCursor returns the top-most placed part under the cursor', () => {
     const b = new BuilderScene(16 / 9);
     // Two stacked parts under the cursor: a hopper (base) and an indexer on top.
-    // Placing via the cursor guarantees the parts land where the picker looks.
+    // Looking top-down, a cursor click lands on the hopper's top face so the
+    // indexer stacks above it, guaranteeing both parts share the picker column.
+    b.orbitBy(0, -Math.PI);
     b.selectPart('hopper');
     expect(b.placeAt(CENTER)).toBe(true); // index 0
     b.selectPart('indexer');
@@ -986,6 +989,9 @@ describe('BuilderScene', () => {
 
   it('picks the correct stacked part under a rotated camera', () => {
     const b = new BuilderScene(16 / 9);
+    // Build the stack from a top-down view so the indexer lands on the hopper's
+    // top face, then rotate and confirm the picker still tracks the top part.
+    b.orbitBy(0, -Math.PI);
     b.selectPart('hopper');
     expect(b.placeAt(CENTER)).toBe(true); // index 0
     b.selectPart('indexer');
@@ -1019,5 +1025,130 @@ describe('BuilderScene', () => {
       // The compiled footprint (occupied cells) grew in height too.
       expect(afterTop).toBeGreaterThan(beforeTop);
     }
+  });
+
+  // --- Item #1: face-aware placement, and item #2: flush stacking ---
+
+  /**
+   * Aims the builder camera from `dir` (a world direction) toward `target` so a
+   * ray through screen-center (NDC 0,0) travels back along -dir and enters the
+   * face of a box at `target` whose outward normal is +dir. Bypasses the orbit
+   * controls (which cannot look up from below) by setting the camera transform
+   * directly, the way a headless face-detection test needs.
+   */
+  const aimCamera = (b: BuilderScene, target: THREE.Vector3, dir: THREE.Vector3): void => {
+    const d = dir.clone().normalize();
+    b.camera.position.copy(target.clone().addScaledVector(d, 2));
+    b.camera.up.set(0, 0, 1);
+    // Looking straight down/up needs a non-parallel up vector.
+    if (Math.abs(d.z) > 0.99) b.camera.up.set(0, 1, 0);
+    b.camera.lookAt(target);
+    b.camera.updateMatrixWorld(true);
+  };
+
+  it('detects the face of a placed part the camera ray enters through', () => {
+    const faces: Array<{ dir: THREE.Vector3; normal: [number, number, number] }> = [
+      { dir: new THREE.Vector3(1, 0, 0), normal: [1, 0, 0] },
+      { dir: new THREE.Vector3(-1, 0, 0), normal: [-1, 0, 0] },
+      { dir: new THREE.Vector3(0, 1, 0), normal: [0, 1, 0] },
+      { dir: new THREE.Vector3(0, -1, 0), normal: [0, -1, 0] },
+      { dir: new THREE.Vector3(0, 0, 1), normal: [0, 0, 1] },
+      { dir: new THREE.Vector3(0, 0, -1), normal: [0, 0, -1] },
+    ];
+    for (const f of faces) {
+      const b = new BuilderScene(16 / 9);
+      b.tryPlaceCell('swerve-module', [0, 0, 0]); // a small box part at the origin
+      const center = b.placedCenter(0)!;
+      aimCamera(b, center, f.dir);
+      const hit = b.faceUnderCursor(new THREE.Vector2(0, 0));
+      expect(hit).not.toBeNull();
+      expect(hit!.index).toBe(0);
+      expect(hit!.normal).toEqual(f.normal);
+    }
+  });
+
+  it('places a part against the detected side face, offset along that normal', () => {
+    // Looking at the +x face of a part attaches the new part on its +x side at
+    // the SAME base level (it does not stack on top).
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // base at the origin, index 0
+    const center = b.placedCenter(0)!;
+    aimCamera(b, center, new THREE.Vector3(1, 0, 0));
+    b.selectPart('plate-flat');
+    expect(b.placeAt(new THREE.Vector2(0, 0))).toBe(true);
+    const placed = b.lastPlaced!;
+    // Attached on +x: strictly to the +x side, same base z as the module, not
+    // shifted in y and not stacked upward.
+    expect(placed.cell[0]).toBeGreaterThan(0);
+    expect(placed.cell[1]).toBe(0);
+    expect(placed.cell[2]).toBe(0);
+  });
+
+  it('places a part on top when the cursor is on the top face', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // index 0
+    const center = b.placedCenter(0)!;
+    aimCamera(b, center, new THREE.Vector3(0, 0, 1)); // look straight down at the top
+    const moduleTop = b.occupiedTopZ(0);
+    b.selectPart('plate-flat');
+    expect(b.placeAt(new THREE.Vector2(0, 0))).toBe(true);
+    const placed = b.lastPlaced!;
+    // On top: same x/y column, resting above the module's top cell.
+    expect(placed.cell[0]).toBe(0);
+    expect(placed.cell[1]).toBe(0);
+    expect(placed.cell[2]).toBeGreaterThanOrEqual(moduleTop + 1);
+  });
+
+  it('rests a part stacked on top exactly flush, with no hover gap', () => {
+    // The swerve module is 0.15 m tall (not a whole number of 0.0254 m cells),
+    // so the old integer-cell stacking overshot its top by a fraction of a cell.
+    // A part stacked on its top face must rest with its BOTTOM exactly on the
+    // module's TOP, in world meters.
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // index 0
+    const center = b.placedCenter(0)!;
+    aimCamera(b, center, new THREE.Vector3(0, 0, 1));
+    b.selectPart('plate-flat');
+    expect(b.placeAt(new THREE.Vector2(0, 0))).toBe(true); // index 1, on the top
+
+    const baseCenter = b.placedCenter(0)!;
+    const baseSize = b.meshWorldSize(0)!;
+    const baseTop = baseCenter.z + baseSize.z / 2;
+
+    const topCenter = b.placedCenter(1)!;
+    const topSize = b.meshWorldSize(1)!;
+    const topBottom = topCenter.z - topSize.z / 2;
+
+    // Flush: the stacked part's bottom face equals the base part's top face.
+    expect(topBottom).toBeCloseTo(baseTop, 6);
+  });
+
+  it('ghost preview and committed placement land at the identical position', () => {
+    const b = new BuilderScene(16 / 9);
+    b.tryPlaceCell('swerve-module', [0, 0, 0]); // index 0
+    const center = b.placedCenter(0)!;
+    aimCamera(b, center, new THREE.Vector3(0, 0, 1));
+    const ndc = new THREE.Vector2(0, 0);
+    b.selectPart('plate-flat');
+    // The ghost mirrors the commit: capture where the ghost previews, then
+    // commit and confirm the placed mesh sits at the same world position.
+    b.hover(ndc);
+    const ghostPos = b.ghostPosition()!;
+    expect(b.placeAt(ndc)).toBe(true);
+    const placedPos = b.placedCenter(1)!;
+    expect(placedPos.distanceTo(ghostPos)).toBeLessThan(1e-9);
+  });
+
+  it('places on the bare floor over empty grid, with its base on the floor', () => {
+    const b = new BuilderScene(16 / 9);
+    b.selectPart('plate-flat');
+    // Nothing placed: the cursor is over empty grid, so the part lands on the
+    // floor with its base at z=0 (the cell z is the floor level).
+    expect(b.placeAt(CENTER)).toBe(true);
+    const placed = b.lastPlaced!;
+    expect(placed.cell[2]).toBe(0);
+    const size = b.meshWorldSize(0)!;
+    const bottom = b.placedCenter(0)!.z - size.z / 2;
+    expect(bottom).toBeCloseTo(0, 6);
   });
 });

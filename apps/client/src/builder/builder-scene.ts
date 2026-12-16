@@ -483,6 +483,15 @@ export class BuilderScene {
     return this.selectedPartId !== null;
   }
 
+  /**
+   * World-space position of the placement ghost, or null when no ghost is shown.
+   * Exposed so a headless test can assert the ghost preview (set by hover) and
+   * the committed placement land at the identical spot.
+   */
+  ghostPosition(): THREE.Vector3 | null {
+    return this.ghost ? this.ghost.position.clone() : null;
+  }
+
   selectPart(partId: string | null): void {
     this.endResizeSession();
     this.selectedPartId = partId;
@@ -536,6 +545,101 @@ export class BuilderScene {
   }
 
   /**
+   * The full target cell (x, y, AND z) for placing `part` at the cursor,
+   * resolving which FACE of the hovered part the cursor is on (item #1). The
+   * returned cell is the authoritative placement both the ghost (hover) and the
+   * commit (tryPlace) use, so they can never disagree.
+   *
+   * - Over a placed part's TOP face: the new part stacks on top (its base one
+   *   cell above the hovered part's top), the existing on-top behavior.
+   * - Over a BOTTOM face: the new part hangs flush under the hovered part.
+   * - Over a SIDE face (+/-x, +/-y): the new part attaches beside the hovered
+   *   part at the SAME base level (it does NOT stack), its inner face flush
+   *   against that side, centered on the hovered part's extent on the other two
+   *   axes.
+   * - Over empty grid: the bare floor cell (z=0), unchanged.
+   */
+  facePlacementCell(
+    ndc: THREE.Vector2,
+    part: PartDefinition,
+    size?: [number, number, number],
+  ): [number, number, number] | null {
+    const face = this.faceUnderCursor(ndc);
+    if (face !== null) {
+      const hovered = this.placed[face.index];
+      const hoveredPart = hovered ? this.catalog.get(hovered.partId) : undefined;
+      if (hovered && hoveredPart) {
+        return this.placementAgainstFace(hoveredPart, hovered, face.normal, part, size);
+      }
+    }
+    // The real-box ray missed every part (e.g. a short part sitting below the
+    // camera's look-at point). Fall back to the footprint-COLUMN pick, which
+    // tracks the part the cursor is visually over at any orbit angle, and treat
+    // it as an on-top placement, the legacy top-stacking behavior.
+    const column = this.placedUnderCursor(ndc);
+    if (column !== null) {
+      const hovered = this.placed[column];
+      if (hovered) {
+        return [hovered.cell[0], hovered.cell[1], this.stackHeight(part, hovered.cell)];
+      }
+    }
+    // Empty grid: the floor cell, then stacked onto anything under it (keeps the
+    // bare-floor path working and still supports footprint auto-stacking).
+    const floor = this.cellUnderCursor(ndc);
+    if (!floor) return null;
+    return [floor[0], floor[1], this.stackHeight(part, floor)];
+  }
+
+  /**
+   * The target cell for `part` placed flush against the `normal` face of the
+   * hovered part. Offsets come from each part's footprint in CELLS (the same
+   * rounding occupiedCells uses) so the bounds/overlap checks agree with the
+   * drawn geometry. Side placements share the hovered part's base z; top/bottom
+   * placements step one cell above/below the hovered part's occupied span.
+   */
+  private placementAgainstFace(
+    hoveredPart: PartDefinition,
+    hovered: PlacedPartView,
+    normal: [number, number, number],
+    part: PartDefinition,
+    size?: [number, number, number],
+  ): [number, number, number] {
+    const hb = this.occupiedCells(hoveredPart, hovered.cell, hovered.size);
+    const [fx, fy, fz] = partFootprint(part, size);
+    const nx = Math.max(1, Math.round(fx / CELL_SIZE));
+    const ny = Math.max(1, Math.round(fy / CELL_SIZE));
+    const nz = Math.max(1, Math.round(fz / CELL_SIZE));
+    const halfX = Math.floor(nx / 2);
+    const halfY = Math.floor(ny / 2);
+    // Default to the hovered part's centered column (used by top/bottom faces).
+    let cx = hovered.cell[0];
+    let cy = hovered.cell[1];
+    let cz = hovered.cell[2];
+    if (normal[0] === 1) {
+      // +x side: new part's min-x cell sits one past the hovered max-x.
+      cx = hb.max[0] + 1 + halfX;
+      cz = hb.min[2];
+    } else if (normal[0] === -1) {
+      // -x side: new part's max-x cell sits one before the hovered min-x.
+      cx = hb.min[0] - nx + halfX;
+      cz = hb.min[2];
+    } else if (normal[1] === 1) {
+      cy = hb.max[1] + 1 + halfY;
+      cz = hb.min[2];
+    } else if (normal[1] === -1) {
+      cy = hb.min[1] - ny + halfY;
+      cz = hb.min[2];
+    } else if (normal[2] === -1) {
+      // Bottom face: hang flush under the hovered part's base.
+      cz = hb.min[2] - nz;
+    } else {
+      // Top face (+z): rest on top of whatever sits under this footprint.
+      cz = this.stackHeight(part, [cx, cy, 0]);
+    }
+    return [cx, cy, cz];
+  }
+
+  /**
    * Moves the ghost to the cursor and colors it by whether placement is valid.
    *
    * The ghost must mirror tryPlaceCell exactly: parts auto-stack, so the ghost
@@ -561,16 +665,15 @@ export class BuilderScene {
       );
       return;
     }
-    // World mode: pick the cell honoring existing parts (so hovering the top of
-    // a placed part previews on that part, not the empty cell behind it), then
-    // stack onto whatever sits under the footprint.
-    const cell = this.pickCell(ndc);
+    // World mode: resolve the face the cursor is on and preview the new part
+    // flush against it (or on the bare floor over empty grid). This is the exact
+    // same resolver the commit uses, so the ghost and the placed part agree on
+    // cell, face, and flush height.
+    const cell = this.facePlacementCell(ndc, part);
     if (!cell) return;
-    const stackZ = this.stackHeight(part, cell);
-    const stacked: [number, number, number] = [cell[0], cell[1], stackZ];
-    const z = this.dropZ(part, stacked);
-    this.ghost.position.set(stacked[0] * CELL_SIZE, stacked[1] * CELL_SIZE, z);
-    const ok = this.placementReason(part, stacked) === null;
+    const z = this.dropZ(part, cell);
+    this.ghost.position.set(cell[0] * CELL_SIZE, cell[1] * CELL_SIZE, z);
+    const ok = this.placementReason(part, cell) === null;
     (this.ghost.material as THREE.MeshLambertMaterial).color.setHex(ok ? GHOST_OK : GHOST_BAD);
   }
 
@@ -613,14 +716,75 @@ export class BuilderScene {
     };
   }
 
-  /** Visual z of a part's center when placed at `cell`. */
+  /**
+   * Visual z of a part's center when placed at `cell`.
+   *
+   * The center sits half a height above the part's resting BOTTOM face. For a
+   * floor part (nothing under its footprint) the bottom is the cell's own z
+   * level; for a stacked/face-placed part the bottom is the REAL top surface of
+   * whatever sits under its footprint, in meters, so the two faces touch with
+   * no gap (item #2). Deriving the drop from the real surface-top Z rather than
+   * from the stacked integer cell avoids the per-part half-cell rounding
+   * overshoot that `occupiedCells` (which rounds each height up to whole cells)
+   * would otherwise introduce.
+   */
   private dropZ(
     part: PartDefinition,
     cell: [number, number, number],
     size?: [number, number, number],
+    excludeIndex?: number,
   ): number {
     const [, , fz] = partFootprint(part, size);
-    return cell[2] * CELL_SIZE + fz / 2;
+    return this.restingBottomZ(part, cell, size, excludeIndex) + fz / 2;
+  }
+
+  /**
+   * The world-meters z of a part's resting BOTTOM face at `cell`: the real top
+   * surface of the tallest placed part whose x/y footprint overlaps this one and
+   * that sits at or below this cell's level, or the cell's own floor z when
+   * nothing is under it. `excludeIndex` skips a placed slot (the part being
+   * repositioned/resized) so it never rests on itself.
+   *
+   * Using each existing part's RENDERED top (`mesh center + half height`) keeps
+   * stacking flush and composable: a part dropped on a part that was itself
+   * dropped flush inherits that exact surface, with no rounding drift per layer.
+   */
+  private restingBottomZ(
+    part: PartDefinition,
+    cell: [number, number, number],
+    size: [number, number, number] | undefined,
+    excludeIndex?: number,
+  ): number {
+    const probe = this.occupiedCells(part, [cell[0], cell[1], 0], size);
+    // The real top surface of the tallest supporting part, if any sits under
+    // this footprint. Starts unset so a found support REPLACES the integer floor
+    // level rather than being max'd against it: the integer stack cell overshoots
+    // the true surface by up to half a cell, which is exactly the gap to remove.
+    let supportTop: number | null = null;
+    this.placed.forEach((p, i) => {
+      if (i === excludeIndex || p.parentIndex !== undefined) return;
+      const existing = this.catalog.get(p.partId);
+      if (!existing) return;
+      const b = this.occupiedCells(existing, p.cell, p.size);
+      const xyOverlap =
+        probe.min[0] <= b.max[0] &&
+        probe.max[0] >= b.min[0] &&
+        probe.min[1] <= b.max[1] &&
+        probe.max[1] >= b.min[1];
+      if (!xyOverlap) return;
+      // Only treat a part as the SUPPORT when this part rests at its natural
+      // stacking level (one cell above the support's occupied top). A part
+      // nudged deliberately higher (cell z above that) floats at its commanded
+      // level instead of snapping back down onto the support, and a side part
+      // sharing a lower base is not climbed onto.
+      if (cell[2] < b.min[2] || cell[2] > b.max[2] + 1) return;
+      const [, , efz] = partFootprint(existing, p.size);
+      const realTop = p.mesh.position.z + efz / 2;
+      if (supportTop === null || realTop > supportTop) supportTop = realTop;
+    });
+    // Rest on the real support surface when present; otherwise the cell's own
+    // floor level (bare floor, or a deliberately raised z via nudge).
+    return supportTop ?? cell[2] * CELL_SIZE;
   }
 
   /**
@@ -642,7 +806,10 @@ export class BuilderScene {
     // Parent mesh center in world.
     const parentCenterX = parent.cell[0] * CELL_SIZE;
     const parentCenterY = parent.cell[1] * CELL_SIZE;
-    const parentCenterZ = this.dropZ(parentPart, parent.cell, parent.size);
+    // Use the parent's already-rendered center so a child rests on the parent's
+    // real (flush-stacked) surface without re-deriving a drop that would include
+    // the parent in its own footprint overlap.
+    const parentCenterZ = parent.mesh.position.z;
     // Interior floor corner (inside walls, on top of floor).
     const floorCornerX = parentCenterX - px / 2 + wall;
     const floorCornerY = parentCenterY - py / 2 + wall;
@@ -660,9 +827,19 @@ export class BuilderScene {
    */
   tryPlace(ndc: THREE.Vector2, group?: string): { ok: true } | { ok: false; reason: string } {
     if (!this.selectedPartId) return { ok: false, reason: 'Pick a part first.' };
-    const cell = this.pickCell(ndc);
+    const part = this.catalog.get(this.selectedPartId);
+    if (!part) return { ok: false, reason: 'Unknown part.' };
+    // Resolve the face the cursor is on (item #1) to a full target cell. This is
+    // the SAME resolver hover() previews with, so the committed part lands
+    // exactly where the ghost showed it. The cell already carries the resolved z
+    // (stacked on a top face, beside a side face, under a bottom face), so it is
+    // placed as-is without a second round of stacking.
+    const cell = this.facePlacementCell(ndc, part);
     if (!cell) return { ok: false, reason: 'Point at the build grid.' };
-    return this.tryPlaceCell(this.selectedPartId, cell, group);
+    const reason = this.placementReason(part, cell);
+    if (reason !== null) return { ok: false, reason };
+    this.addPlacement(part, cell, group);
+    return { ok: true };
   }
 
   /**
@@ -854,10 +1031,83 @@ export class BuilderScene {
     const [fx, fy, fz] = partFootprint(part, view.size);
     const cx = view.cell[0] * CELL_SIZE;
     const cy = view.cell[1] * CELL_SIZE;
-    const baseZ = view.cell[2] * CELL_SIZE;
-    out.min.set(cx - fx / 2, cy - fy / 2, baseZ);
-    out.max.set(cx + fx / 2, cy + fy / 2, baseZ + fz);
+    // Use the mesh's rendered center z so the box tracks a flush-stacked part's
+    // real resting height, not the integer cell level it would nominally sit at.
+    const centerZ = view.mesh.position.z;
+    out.min.set(cx - fx / 2, cy - fy / 2, centerZ - fz / 2);
+    out.max.set(cx + fx / 2, cy + fy / 2, centerZ + fz / 2);
     return out;
+  }
+
+  /**
+   * Casts the current camera ray (from an NDC point) against each top-level
+   * placed part's REAL world box (the drawn geometry, not the z-forced footprint
+   * column used by placedUnderCursor) and returns the NEAREST hit together with
+   * the normal of the box face the ray entered through. Used by face-aware
+   * placement: the returned normal says which side of the hovered part the new
+   * part should attach to (+z top, -z bottom, +/-x and +/-y the four sides).
+   *
+   * The face is the box face the entry point lies closest to (see
+   * boxFaceNormal): of the six faces, the one with the smallest gap to the entry
+   * coordinate wins, and its sign is the face the ray came in through. Returns
+   * null when the ray misses every part. Pure w.r.t. scene state (only reads),
+   * so a headless test can drive it with a synthesized camera ray.
+   */
+  faceUnderCursor(
+    ndc: THREE.Vector2,
+  ): { index: number; normal: [number, number, number]; point: THREE.Vector3 } | null {
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const ray = this.raycaster.ray;
+    const box = new THREE.Box3();
+    const point = new THREE.Vector3();
+    let bestIndex: number | null = null;
+    let bestDist = Infinity;
+    const bestPoint = new THREE.Vector3();
+    this.placed.forEach((p, i) => {
+      const part = this.catalog.get(p.partId);
+      if (!part || p.parentIndex !== undefined) return;
+      this.partWorldBox(part, p, box);
+      if (ray.intersectBox(box, point) === null) return;
+      const dist = ray.origin.distanceToSquared(point);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIndex = i;
+        bestPoint.copy(point);
+      }
+    });
+    if (bestIndex === null) return null;
+    const hit = this.placed[bestIndex]!;
+    const part = this.catalog.get(hit.partId)!;
+    this.partWorldBox(part, hit, box);
+    return {
+      index: bestIndex,
+      normal: this.boxFaceNormal(box, bestPoint),
+      point: bestPoint.clone(),
+    };
+  }
+
+  /**
+   * The outward unit normal of the box face the `point` lies on: whichever axis
+   * the point is closest to a face of (min or max) wins, and the sign points out
+   * of the box on that side. Ties (a corner/edge hit) resolve to the axis with
+   * the smallest gap. The box extents are at least one cell, so the epsilon-free
+   * "closest face" comparison is robust for the builder's part sizes.
+   */
+  private boxFaceNormal(box: THREE.Box3, point: THREE.Vector3): [number, number, number] {
+    const gaps: Array<{ axis: 0 | 1 | 2; sign: number; gap: number }> = [
+      { axis: 0, sign: -1, gap: Math.abs(point.x - box.min.x) },
+      { axis: 0, sign: 1, gap: Math.abs(point.x - box.max.x) },
+      { axis: 1, sign: -1, gap: Math.abs(point.y - box.min.y) },
+      { axis: 1, sign: 1, gap: Math.abs(point.y - box.max.y) },
+      { axis: 2, sign: -1, gap: Math.abs(point.z - box.min.z) },
+      { axis: 2, sign: 1, gap: Math.abs(point.z - box.max.z) },
+    ];
+    let best = gaps[0]!;
+    for (const g of gaps) if (g.gap < best.gap) best = g;
+    const normal: [number, number, number] = [0, 0, 0];
+    normal[best.axis] = best.sign;
+    return normal;
   }
 
   /** True if the placement at `index` is a hollow container (enterable hopper). */
@@ -1341,7 +1591,7 @@ export class BuilderScene {
     // blocked (off-grid/floor) nudge leaves undo history untouched.
     this.pushHistory();
     last.cell = newCell;
-    last.mesh.position.z = this.dropZ(part, newCell, last.size);
+    last.mesh.position.z = this.dropZ(part, newCell, last.size, this.placed.length - 1);
     return true;
   }
 
@@ -1378,7 +1628,7 @@ export class BuilderScene {
     view.mesh.position.set(
       view.cell[0] * CELL_SIZE,
       view.cell[1] * CELL_SIZE,
-      this.dropZ(part, view.cell, size),
+      this.dropZ(part, view.cell, size, index),
     );
     this.scene.add(view.mesh);
     if (part.hollow) this.reflowContainedChildren(index, view, part);
