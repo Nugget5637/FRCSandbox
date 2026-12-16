@@ -2,20 +2,30 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { CatalogError, loadCatalog, starterCatalog, STARTER_CATALOG } from './catalog';
 import {
   BlueprintError,
+  BUMPER_MASS,
   CELL_SIZE,
+  DEFAULT_BUMPER_RULES,
   DEFAULT_MAX_EXTENSION,
   canContain,
   compileBlueprint,
   connectedPlacementIndices,
+  coveredIntervals,
+  frameRect,
   hopperExtendedReach,
   hopperInterior,
   indexerFeedRate,
   isIllegalInteriorChild,
   loadBlueprint,
   optimalSpinnerRadius,
+  partOverlapsBumperRing,
   pieceDiameter,
+  placementWorldBox,
+  resolveBumperRules,
   smallestPieceDiameter,
   validateBlueprint,
+  validateBumperGaps,
+  type GapSegment,
+  type RobotBlueprint,
 } from './blueprint';
 import { checkRobotRules, type RobotSpec } from './robot';
 import { createSimulation, initPhysics, type RobotEntry } from './simulation';
@@ -66,13 +76,15 @@ describe('parts catalog', () => {
     if (plate.shape.kind === 'plate') expect(plate.shape.bendAngle).toBe(0);
   });
 
-  it('ships a bumpers part and an extendable hopper', () => {
+  it('no longer ships a placeable bumpers part', () => {
+    // Bumpers are now a per-robot TOGGLE (RobotBlueprint.bumper), not a catalog
+    // part, so the catalog must not expose one.
     const catalog = starterCatalog();
-    const bumpers = catalog.get('bumpers')!;
-    expect(bumpers.role).toBe('structure');
-    expect(bumpers.maxCount).toBe(1);
-    expect(bumpers.props.thickness).toBeGreaterThan(0);
-    const hopper = catalog.get('hopper')!;
+    expect(catalog.get('bumpers')).toBeUndefined();
+  });
+
+  it('ships an extendable hopper', () => {
+    const hopper = starterCatalog().get('hopper')!;
     expect(hopper.props.maxExtend).toBeGreaterThan(0);
     expect(hopper.props.extend).toBeGreaterThanOrEqual(0);
   });
@@ -751,38 +763,143 @@ describe('extendable hopper', () => {
   });
 });
 
-describe('bumpers and the bumper perimeter', () => {
+describe('bumper toggle and the bumper perimeter', () => {
   const cat = starterCatalog();
 
-  /** A one-module robot with an optional bumpers part attached to it. */
-  function compileWithBumpers(bumpers: boolean) {
-    const placements: Array<{ partId: string; cell: [number, number, number] }> = [
-      { partId: 'swerve-module', cell: [0, 0, 0] },
-    ];
-    if (bumpers) placements.push({ partId: 'bumpers', cell: [0, 0, 0] });
-    return compileBlueprint(
-      loadBlueprint({ formatVersion: 1, name: 'Bumpered', placements, groups: [] }),
-    );
+  /** A one-module robot with the bumper toggle on or off. */
+  function compileWithBumpers(enabled: boolean) {
+    const bp: RobotBlueprint = {
+      formatVersion: 1,
+      name: 'Bumpered',
+      placements: [{ partId: 'swerve-module', cell: [0, 0, 0], orientation: 0 }],
+      groups: [],
+      ...(enabled ? { bumper: { enabled: true, gaps: [] } } : {}),
+    };
+    return compileBlueprint(bp, cat);
   }
 
   it('derives the bumper perimeter from the chassis footprint plus bumper thickness', () => {
     const bare = compileWithBumpers(false);
     const bumpered = compileWithBumpers(true);
-    // Without bumpers the two perimeters are equal.
+    // With the bumper off the two perimeters are equal and thickness is 0.
     expect(bare.bumperThickness).toBe(0);
     expect(bare.bumperPerimeter).toBeCloseTo(bare.framePerimeter, 6);
-    // The frame does not change (the bumpers icon box does not expand the bounds),
-    // but the bumper perimeter grows by 8 * thickness around the same frame.
-    const t = cat.get('bumpers')!.props.thickness!;
+    // The frame does not change (the toggle does not expand the bounds), but the
+    // bumper perimeter grows by 8 * thickness around the same frame.
+    const t = DEFAULT_BUMPER_RULES.bumperThickness;
     expect(bumpered.framePerimeter).toBeCloseTo(bare.framePerimeter, 6);
     expect(bumpered.bumperThickness).toBeCloseTo(t, 6);
     expect(bumpered.bumperPerimeter).toBeCloseTo(bumpered.framePerimeter + 8 * t, 6);
   });
 
-  it('adds the bumper mass to the compiled mass', () => {
+  it('adds the bumper mass to the compiled mass only when enabled', () => {
     const bare = compileWithBumpers(false);
     const bumpered = compileWithBumpers(true);
-    expect(bumpered.spec.mass).toBeCloseTo(bare.spec.mass + cat.get('bumpers')!.mass, 6);
+    expect(bumpered.spec.mass).toBeCloseTo(bare.spec.mass + BUMPER_MASS, 6);
+  });
+
+  it('honors a pack-declared bumper thickness in the compiled perimeter', () => {
+    const bp: RobotBlueprint = {
+      formatVersion: 1,
+      name: 'Bumpered',
+      placements: [{ partId: 'swerve-module', cell: [0, 0, 0], orientation: 0 }],
+      groups: [],
+      bumper: { enabled: true, gaps: [] },
+    };
+    const compiled = compileBlueprint(bp, cat, { bumperThickness: 0.05 });
+    expect(compiled.bumperThickness).toBeCloseTo(0.05, 6);
+    expect(compiled.bumperPerimeter).toBeCloseTo(compiled.framePerimeter + 8 * 0.05, 6);
+  });
+});
+
+describe('bumper gap rules and collision', () => {
+  const cat = starterCatalog();
+  const rules = { ...DEFAULT_BUMPER_RULES };
+
+  /** A 1 m square frame, so each edge is 1 m long (easy gap arithmetic). */
+  const frame = { minX: 0, maxX: 1, minY: 0, maxY: 1 };
+
+  it('coveredIntervals returns the complement of merged gaps', () => {
+    const covered = coveredIntervals(1, [{ start: 0.4, width: 0.2 }]);
+    expect(covered).toHaveLength(2);
+    expect(covered[0]!.start).toBeCloseTo(0, 6);
+    expect(covered[0]!.end).toBeCloseTo(0.4, 6);
+    expect(covered[1]!.start).toBeCloseTo(0.6, 6);
+    expect(covered[1]!.end).toBeCloseTo(1, 6);
+  });
+
+  it('accepts a legal gap set within the rules', () => {
+    const gaps: GapSegment[] = [{ side: 'north', start: 0.4, width: 0.15 }];
+    const problems = validateBumperGaps(frame, gaps, rules);
+    expect(problems).toHaveLength(0);
+  });
+
+  it('rejects a gap set over the total-gap cap', () => {
+    // maxTotalGap default is 0.2 m; three 0.1 m gaps total 0.3 m.
+    const gaps: GapSegment[] = [
+      { side: 'north', start: 0.1, width: 0.1 },
+      { side: 'east', start: 0.1, width: 0.1 },
+      { side: 'south', start: 0.1, width: 0.1 },
+    ];
+    const problems = validateBumperGaps(frame, gaps, rules);
+    expect(problems.some((p) => /total/.test(p.message) && p.severity === 'error')).toBe(true);
+  });
+
+  it('rejects a remaining covered stub shorter than the minimum segment', () => {
+    // Two gaps leave a 0.05 m covered stub between them (under the 0.1524 m min).
+    const gaps: GapSegment[] = [
+      { side: 'north', start: 0.1, width: 0.05 },
+      { side: 'north', start: 0.2, width: 0.05 },
+    ];
+    const problems = validateBumperGaps(frame, gaps, rules);
+    expect(problems.some((p) => /segment/.test(p.message) && p.severity === 'error')).toBe(true);
+  });
+
+  it('resolveBumperRules falls back to defaults when a pack omits fields', () => {
+    const resolved = resolveBumperRules({ maxExtension: 0.3 });
+    expect(resolved).toEqual(DEFAULT_BUMPER_RULES);
+    const partial = resolveBumperRules({ maxExtension: 0.3, maxTotalGap: 0.5 });
+    expect(partial.maxTotalGap).toBe(0.5);
+    expect(partial.bumperHeight).toBe(DEFAULT_BUMPER_RULES.bumperHeight);
+  });
+
+  it('flags a part overlapping the covered bumper ring and allows one in a gap', () => {
+    // An intake box poking out past the +y (north) edge of the frame, at the
+    // bumper band height. Without a gap it collides; with a north gap over the
+    // same stretch it is a legal through-bumper intake.
+    const box = {
+      min: [0.4, 1.0, 0] as [number, number, number],
+      max: [0.6, 1.0 + rules.bumperThickness, rules.bumperHeight] as [number, number, number],
+    };
+    expect(partOverlapsBumperRing(box, frame, [], rules)).toBe(true);
+    const gap: GapSegment[] = [{ side: 'north', start: 0.35, width: 0.3 }];
+    expect(partOverlapsBumperRing(box, frame, gap, rules)).toBe(false);
+  });
+
+  it('frameRect and placementWorldBox agree on a single part footprint', () => {
+    const bp = loadBlueprint({
+      formatVersion: 1,
+      name: 'One',
+      placements: [{ partId: 'swerve-module', cell: [0, 0, 0] }],
+      groups: [],
+    });
+    const rect = frameRect(bp, cat)!;
+    const box = placementWorldBox(bp.placements[0]!, cat)!;
+    expect(rect.minX).toBeCloseTo(box.min[0], 6);
+    expect(rect.maxX).toBeCloseTo(box.max[0], 6);
+  });
+
+  it('round-trips bumper state through loadBlueprint', () => {
+    const bp: RobotBlueprint = {
+      formatVersion: 1,
+      name: 'RT',
+      placements: [{ partId: 'swerve-module', cell: [0, 0, 0], orientation: 0 }],
+      groups: [],
+      bumper: { enabled: true, gaps: [{ side: 'west', start: 0.1, width: 0.12 }] },
+    };
+    const reloaded = loadBlueprint(bp);
+    expect(reloaded.bumper?.enabled).toBe(true);
+    expect(reloaded.bumper?.gaps).toEqual([{ side: 'west', start: 0.1, width: 0.12 }]);
   });
 });
 

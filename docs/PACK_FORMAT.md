@@ -250,25 +250,44 @@ Some seasons have mechanics data cannot express. Those are reviewed engine code 
   "maxFramePerimeter": 2.794,
   "maxHeight": 0.762,
   "maxExtension": 0.3048,
-  "maxMass": 52.16
+  "maxMass": 52.16,
+  "bumperHeight": 0.127,
+  "bumperThickness": 0.0635,
+  "maxTotalGap": 0.2032,
+  "minContinuousSegment": 0.2032
 }
 ```
 
-| Field               | Meaning                                                                                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `maxFramePerimeter` | Largest allowed frame perimeter in meters, `2 * (length + width)` of the robot's bounding box.                                                   |
-| `maxHeight`         | Tallest allowed robot in meters, in its starting configuration.                                                                                  |
-| `maxExtension`      | Farthest a mechanism may reach **past the BUMPER PERIMETER**, in meters (see below). All values are SI; 0.3048 m is 1 ft, 0.4572 m is 1 ft 6 in. |
-| `maxMass`           | Heaviest allowed robot in kilograms, excluding bumpers and battery where the season says so.                                                     |
+| Field                  | Meaning                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `maxFramePerimeter`    | Largest allowed frame perimeter in meters, `2 * (length + width)` of the robot's bounding box.                                                   |
+| `maxHeight`            | Tallest allowed robot in meters, in its starting configuration.                                                                                  |
+| `maxExtension`         | Farthest a mechanism may reach **past the BUMPER PERIMETER**, in meters (see below). All values are SI; 0.3048 m is 1 ft, 0.4572 m is 1 ft 6 in. |
+| `maxMass`              | Heaviest allowed robot in kilograms, excluding bumpers and battery where the season says so.                                                     |
+| `bumperHeight`         | Height of the bumper zone band in meters (optional; see below). FRC's bumper zone is ~5 in (0.127 m).                                            |
+| `bumperThickness`      | Bumper backing depth added to each frame side in meters (optional). FRC backing is ~2.5 in (0.0635 m).                                           |
+| `maxTotalGap`          | Largest total uncovered bumper length across all carved gaps, in meters (optional).                                                              |
+| `minContinuousSegment` | Shortest legal continuous **covered** bumper run, in meters (optional).                                                                          |
 
 ### The frame perimeter and the bumper perimeter
 
 - The **frame perimeter** is the robot bounding box perimeter, `2 * (length + width)`.
-- The **bumper perimeter** is the frame perimeter grown by the bumper thickness on every side: bumpers wrap the frame, so each of length and width gains two thicknesses, adding `8 * thickness` to the perimeter. A robot with no bumpers part has a bumper perimeter equal to its frame perimeter. The compiled robot carries this as `spec.bumperPerimeter`.
+- The **bumper perimeter** is the frame perimeter grown by the bumper thickness on every side: bumpers wrap the frame, so each of length and width gains two thicknesses, adding `8 * thickness` to the perimeter. A robot with the bumper toggle off has a bumper perimeter equal to its frame perimeter. The compiled robot carries this as `spec.bumperPerimeter`.
 
 ### The extension limit
 
 `maxExtension` is the farthest an extendable mechanism may reach **past the bumper perimeter**, matching the FRC rule it comes from (REEFSCAPE R105: at most 1 ft 6 in beyond the ROBOT PERIMETER; REBUILT: 12 in). The compiled robot measures its own worst-case extension (`spec.maxExtension`): an extendable hopper's telescope (its `extend` amount past the base footprint) and a placer reaching out at an angle (`reachHeight * sin(placeAngle)`). The engine rejects a robot whose measured extension exceeds `maxExtension`, and the bot creator surfaces the same problem while building. When a pack's rules are not available to the builder, it falls back to `DEFAULT_MAX_EXTENSION` (0.3048 m) so an unbounded extension is never silently allowed.
+
+### Bumper rules
+
+The bumper is a per-robot **toggle** with an optional gap editor, not a placeable part. When a robot's bumper is enabled, a bumper wraps the full frame perimeter in a band `bumperHeight` tall and `bumperThickness` deep on every side, and adds a fixed bumper mass to the robot. The player may carve **gaps** in the bumper (for a through-bumper intake or a climb), which the bot creator validates against two rules:
+
+- **`maxTotalGap`** caps the total uncovered perimeter length across all gaps. FRC forbids large uncovered stretches, so the gaps stay small.
+- **`minContinuousSegment`** is the shortest continuous **covered** bumper run that may remain. A gap may not chop the bumper into stubs shorter than this (FRC's minimum continuous bumper length, historically ~6-8 in). A covered run that spans a whole frame edge is always fine; the rule only rejects a short interior stub left between two gaps.
+
+The bot creator also rejects any placed part whose box intersects the covered bumper ring, except where a gap is carved (a part poking through a carved gap is allowed). A "view transparent bumper" toggle renders the ring translucent so parts behind it stay visible.
+
+All four bumper fields are **optional**. A pack that omits them still validates; the bot creator fills each missing field from `DEFAULT_BUMPER_RULES` (`bumperHeight` 0.127 m, `bumperThickness` 0.0635 m, `maxTotalGap` 0.2 m, `minContinuousSegment` 0.1524 m), so a bumpered robot is never silently unchecked. REBUILT and REEFSCAPE both declare a ~5 in band, ~2.5 in backing, and an 8 in cap on both total gap and minimum continuous segment.
 
 ## Validation
 

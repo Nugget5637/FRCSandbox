@@ -61,6 +61,14 @@ export interface BuilderCallbacks {
   onExit(): void;
   /** Notifies the active interaction mode changed (toolbar toggle). */
   onModeChange?(mode: BuilderMode): void;
+  /** Turns the bumper toggle on or off (item #3). */
+  onToggleBumper?(enabled: boolean): void;
+  /** Toggles the translucent "view transparent bumper" render (item #3 follow-up). */
+  onToggleTransparentBumper?(transparent: boolean): void;
+  /** Sets the carve-gap width in meters. */
+  onGapWidth?(width: number): void;
+  /** Enters or exits carve-gap mode (a grid-section click carves a gap). */
+  onCarveGapMode?(active: boolean): void;
 }
 
 export interface BuilderProblem {
@@ -82,6 +90,11 @@ export class BuilderUI {
   private selectedButton: HTMLButtonElement | null = null;
   private readonly modeButtons = new Map<BuilderMode, HTMLButtonElement>();
   private mode: BuilderMode = 'select';
+  // Bumper control state mirrored from the toggles (item #3).
+  private bumperOn = false;
+  private transparentOn = false;
+  private carveGapActive = false;
+  private gapWidthM = 0.1524;
 
   constructor(parent: HTMLElement, cb: BuilderCallbacks) {
     this.root = document.createElement('div');
@@ -163,6 +176,58 @@ export class BuilderUI {
       mk('Drive ▶', cb.onExit),
     );
 
+    // Bumper controls (item #3): a toggle, a translucent-view toggle, a gap-width
+    // selector (cm), and a carve-gap mode button. Functional styling only; polish
+    // is deferred to Milestone 6.
+    const bumper = document.createElement('div');
+    bumper.className = 'builder-bumper';
+    const bumperHeading = document.createElement('div');
+    bumperHeading.className = 'builder-role';
+    bumperHeading.textContent = 'BUMPER';
+    bumper.appendChild(bumperHeading);
+
+    const bumperToggle = mk('Bumper: OFF', () => {
+      this.bumperOn = !this.bumperOn;
+      bumperToggle.textContent = `Bumper: ${this.bumperOn ? 'ON' : 'OFF'}`;
+      bumperToggle.classList.toggle('active', this.bumperOn);
+      if (!this.bumperOn) this.setCarveGapMode(false, carveBtn, cb);
+      cb.onToggleBumper?.(this.bumperOn);
+    });
+
+    const transparentToggle = mk('View transparent: OFF', () => {
+      this.transparentOn = !this.transparentOn;
+      transparentToggle.textContent = `View transparent: ${this.transparentOn ? 'ON' : 'OFF'}`;
+      transparentToggle.classList.toggle('active', this.transparentOn);
+      cb.onToggleTransparentBumper?.(this.transparentOn);
+    });
+
+    const gapRow = document.createElement('label');
+    gapRow.className = 'resize-row';
+    const gapName = document.createElement('span');
+    gapName.textContent = 'GAP (cm)';
+    const gapInput = document.createElement('input');
+    gapInput.type = 'range';
+    gapInput.min = '5';
+    gapInput.max = '40';
+    gapInput.step = '1';
+    gapInput.value = String(Math.round(this.gapWidthM * 100));
+    const gapReadout = document.createElement('span');
+    gapReadout.className = 'resize-readout';
+    gapReadout.textContent = gapInput.value;
+    gapInput.addEventListener('input', () => {
+      gapReadout.textContent = gapInput.value;
+      this.gapWidthM = Number(gapInput.value) / 100;
+      cb.onGapWidth?.(this.gapWidthM);
+    });
+    gapRow.append(gapName, gapInput, gapReadout);
+
+    const carveBtn = mk('Carve gap: OFF', () => {
+      this.setCarveGapMode(!this.carveGapActive, carveBtn, cb);
+    });
+
+    bumper.append(bumperToggle, transparentToggle, gapRow, carveBtn);
+    actions.appendChild(bumper);
+
     // SolidWorks-style mode toolbar across the top middle. Exactly one toggle is
     // active; clicking one switches the mode and tells main.ts to reassign
     // left-drag. Select/Place is the default (places parts, box-selects).
@@ -238,6 +303,20 @@ export class BuilderUI {
   /** The active interaction mode (select/place by default). */
   get currentMode(): BuilderMode {
     return this.mode;
+  }
+
+  /** True while carve-gap mode is active (a grid-section click carves a gap). */
+  get isCarveGapMode(): boolean {
+    return this.carveGapActive;
+  }
+
+  /** Sets carve-gap mode, updating the button label and notifying main.ts. */
+  private setCarveGapMode(active: boolean, btn: HTMLButtonElement, cb: BuilderCallbacks): void {
+    if (this.carveGapActive === active) return;
+    this.carveGapActive = active;
+    btn.textContent = `Carve gap: ${active ? 'ON' : 'OFF'}`;
+    btn.classList.toggle('active', active);
+    cb.onCarveGapMode?.(active);
   }
 
   /** Switches the active mode, updating the toolbar highlight and notifying. */

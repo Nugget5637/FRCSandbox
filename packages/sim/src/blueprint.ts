@@ -55,6 +55,40 @@ const PlacementSchema = z.object({
 });
 export type Placement = z.output<typeof PlacementSchema>;
 
+/**
+ * One of the four frame-perimeter edges, named by the robot's local build axes:
+ * north/south are the +y/-y edges, east/west the +x/-x edges. A gap lives on a
+ * single edge.
+ */
+export const BumperEdgeSchema = z.enum(['north', 'south', 'east', 'west']);
+export type BumperEdge = z.output<typeof BumperEdgeSchema>;
+
+/**
+ * A carved gap in the bumper on one frame edge. `start` (m) is the offset from
+ * that edge's starting corner (walking the perimeter clockwise from the frame
+ * origin), and `width` (m) is the uncovered length. The grid-based editor picks
+ * a width, then clicks a perimeter section to set start; both snap to CELL_SIZE.
+ */
+const GapSegmentSchema = z.object({
+  side: BumperEdgeSchema,
+  start: z.number().nonnegative(),
+  width: z.number().positive(),
+});
+export type GapSegment = z.output<typeof GapSegmentSchema>;
+
+/**
+ * Per-robot bumper state. The bumper is a TOGGLE (not a placeable part): when
+ * `enabled`, a bumper wraps the full frame perimeter at the pack's bumper height
+ * and thickness, minus the carved `gaps`. A gap lets a through-bumper intake or
+ * a climb reach past the frame. Emitted only when present; never undefined, to
+ * satisfy exactOptionalPropertyTypes.
+ */
+const BumperStateSchema = z.object({
+  enabled: z.boolean(),
+  gaps: z.array(GapSegmentSchema).default([]),
+});
+export type BumperState = z.output<typeof BumperStateSchema>;
+
 /** A tagged group of placed parts that the game simulates as one role. */
 const GroupSchema = z.object({
   id: z.string(),
@@ -69,6 +103,12 @@ export const RobotBlueprintSchema = z.object({
   name: z.string().min(1),
   placements: z.array(PlacementSchema).min(1),
   groups: z.array(GroupSchema).default([]),
+  /**
+   * Optional bumper toggle and carved gaps. Omit it entirely for a robot with
+   * no bumper; when present and enabled, the compiler adds the bumper mass and
+   * perimeter and the validator checks the gaps and part-vs-bumper collisions.
+   */
+  bumper: BumperStateSchema.optional(),
 });
 export type RobotBlueprint = z.output<typeof RobotBlueprintSchema>;
 
@@ -99,6 +139,25 @@ export interface BlueprintProblem {
 export interface ValidationRules {
   /** Max distance (m) a mechanism may extend past the ROBOT (bumper) perimeter. */
   maxExtension: number;
+  /**
+   * Bumper rules (height, thickness, max total gap, min continuous segment).
+   * Optional; each field falls back to DEFAULT_BUMPER_RULES when omitted, so a
+   * pack that declares no bumper rules still validates a bumpered robot.
+   */
+  bumperHeight?: number;
+  bumperThickness?: number;
+  maxTotalGap?: number;
+  minContinuousSegment?: number;
+}
+
+/** Resolves a ValidationRules' bumper fields against DEFAULT_BUMPER_RULES. */
+export function resolveBumperRules(rules?: ValidationRules): BumperRules {
+  return {
+    bumperHeight: rules?.bumperHeight ?? DEFAULT_BUMPER_RULES.bumperHeight,
+    bumperThickness: rules?.bumperThickness ?? DEFAULT_BUMPER_RULES.bumperThickness,
+    maxTotalGap: rules?.maxTotalGap ?? DEFAULT_BUMPER_RULES.maxTotalGap,
+    minContinuousSegment: rules?.minContinuousSegment ?? DEFAULT_BUMPER_RULES.minContinuousSegment,
+  };
 }
 
 /**
@@ -220,6 +279,31 @@ export function validateBlueprint(
       }
     } catch {
       // Ignore: a compile failure here is reported by the checks above.
+    }
+  }
+
+  // Bumper checks: gap-rule validation and part-vs-bumper collision. Only when
+  // the bumper is enabled and a frame rectangle exists. Uses the pack's bumper
+  // rules, falling back to DEFAULT_BUMPER_RULES per field.
+  if (blueprint.bumper?.enabled) {
+    const bumperRules = resolveBumperRules(rules);
+    const frame = frameRect(blueprint, catalog);
+    if (frame) {
+      const gaps = blueprint.bumper.gaps;
+      problems.push(...validateBumperGaps(frame, gaps, bumperRules));
+      // A placed part may not share space with the bumper ring, except through a
+      // carved gap (a through-bumper intake). Report the first offender by name.
+      blueprint.placements.forEach((placement) => {
+        const box = placementWorldBox(placement, catalog);
+        if (!box) return;
+        if (partOverlapsBumperRing(box, frame, gaps, bumperRules)) {
+          const part = catalog.get(placement.partId);
+          problems.push({
+            severity: 'error',
+            message: `${part?.name ?? placement.partId} overlaps the bumper. Carve a gap or move it inside the frame.`,
+          });
+        }
+      });
     }
   }
 
@@ -580,6 +664,45 @@ export function hopperExtendedReach(part: PartDefinition): number {
  */
 export const DEFAULT_MAX_EXTENSION = 0.3048;
 
+/**
+ * Mass (kg) a full bumper set adds to the robot when the bumper is enabled.
+ * Keeps round 4's value (~6 kg for wood backing, pool noodle, and fabric around
+ * the frame perimeter). The bumper is a toggle now, not a placeable part, so the
+ * mass comes from this constant rather than a part definition.
+ */
+export const BUMPER_MASS = 6.0;
+
+/**
+ * Pack-declarable bumper rules. A pack may set any subset in its robotRules;
+ * the validator fills the rest from DEFAULT_BUMPER_RULES so a pack that omits
+ * bumper rules still validates. All lengths in meters.
+ */
+export interface BumperRules {
+  /** Height of the bumper zone band (m). FRC bumpers cover a ~5 in tall band. */
+  bumperHeight: number;
+  /** Bumper backing depth added to each frame side (m). FRC backing ~2.5 in. */
+  bumperThickness: number;
+  /** Maximum total uncovered perimeter length across all gaps (m). */
+  maxTotalGap: number;
+  /** Minimum length of any continuous COVERED bumper segment (m). */
+  minContinuousSegment: number;
+}
+
+/**
+ * Default bumper rules applied when a pack omits them. Encodes FRC's real
+ * bumper geometry: a ~5 in (0.127 m) tall zone with ~2.5 in (0.0635 m) backing.
+ * FRC forbids bumper gaps except narrow, documented ones; we model that as a
+ * generous-but-finite total uncovered length (0.2 m) and a minimum continuous
+ * covered run (historically ~6-8 in; we use 0.1524 m = 6 in) so a robot cannot
+ * leave the bumper in disconnected stubs.
+ */
+export const DEFAULT_BUMPER_RULES: BumperRules = {
+  bumperHeight: 0.127,
+  bumperThickness: 0.0635,
+  maxTotalGap: 0.2,
+  minContinuousSegment: 0.1524,
+};
+
 /** Inputs to the indexer feed-rate derivation; all sizes in meters. */
 export interface IndexerFeedInput {
   /** Radius of the center spinning element (m). */
@@ -648,6 +771,245 @@ export function optimalSpinnerRadius(pieceSize: number): number {
   return Math.sqrt(GRIP_K * CYCLE_K) * Math.max(0, pieceSize);
 }
 
+/** An axis-aligned rectangle in world meters (the frame footprint on x/y). */
+export interface FrameRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * The frame footprint rectangle (world meters, x/y) of a blueprint: the
+ * bounding box of every world-grid (non-contained) part's footprint, centered
+ * on each part's cell the way the builder renders it (min = cell - floor(cells
+ * / 2)). This is the rectangle the bumper wraps. Returns null when no world-grid
+ * part is present. Pure and GPU-free so the bumper geometry is unit-testable.
+ */
+export function frameRect(
+  blueprint: RobotBlueprint,
+  catalog: Map<string, PartDefinition> = starterCatalog(),
+): FrameRect | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let found = false;
+  blueprint.placements.forEach((placement) => {
+    if (placement.parentIndex !== undefined) return;
+    const part = catalog.get(placement.partId);
+    if (!part) return;
+    const [fx, fy] = partFootprint(part, placement.size);
+    const cx = placement.cell[0] * CELL_SIZE;
+    const cy = placement.cell[1] * CELL_SIZE;
+    minX = Math.min(minX, cx - fx / 2);
+    maxX = Math.max(maxX, cx + fx / 2);
+    minY = Math.min(minY, cy - fy / 2);
+    maxY = Math.max(maxY, cy + fy / 2);
+    found = true;
+  });
+  return found ? { minX, maxX, minY, maxY } : null;
+}
+
+/**
+ * An axis-aligned box of the bumper backing on ONE frame edge, in world meters.
+ * The bumper wraps the frame outward by `thickness` on every side and spans the
+ * bumper band [zBottom, zBottom + height]. The returned box is the full edge
+ * strip (gaps are subtracted separately by the overlap test). `edge` picks which
+ * side; corners are included on the north/south strips so the ring is closed.
+ */
+export function bumperEdgeBox(
+  frame: FrameRect,
+  edge: BumperEdge,
+  thickness: number,
+  zBottom: number,
+  height: number,
+): Bounds {
+  const t = thickness;
+  const z0 = zBottom;
+  const z1 = zBottom + height;
+  switch (edge) {
+    case 'east': // +x strip (excluding the corners, which the y-strips own)
+      return { min: [frame.maxX, frame.minY, z0], max: [frame.maxX + t, frame.maxY, z1] };
+    case 'west': // -x strip
+      return { min: [frame.minX - t, frame.minY, z0], max: [frame.minX, frame.maxY, z1] };
+    case 'north': // +y strip, spanning the full width including corners
+      return {
+        min: [frame.minX - t, frame.maxY, z0],
+        max: [frame.maxX + t, frame.maxY + t, z1],
+      };
+    case 'south': // -y strip, spanning the full width including corners
+      return {
+        min: [frame.minX - t, frame.minY - t, z0],
+        max: [frame.maxX + t, frame.minY, z1],
+      };
+  }
+}
+
+/** The length (m) of a frame edge: x-edges run along y, y-edges along x. */
+export function edgeLength(frame: FrameRect, edge: BumperEdge): number {
+  if (edge === 'north' || edge === 'south') return frame.maxX - frame.minX;
+  return frame.maxY - frame.minY;
+}
+
+/** A covered or uncovered 1-D interval along a single edge (meters). */
+export interface Interval {
+  start: number;
+  end: number;
+}
+
+/**
+ * The COVERED intervals along a single edge: the full edge [0, length] minus the
+ * gaps on that edge, merged and clamped. Pure 1-D interval math, so gap
+ * validation is unit-testable without any geometry.
+ */
+export function coveredIntervals(
+  length: number,
+  gaps: ReadonlyArray<{ start: number; width: number }>,
+): Interval[] {
+  // Build, clamp, and merge the uncovered gaps first.
+  const uncovered = gaps
+    .map((g) => ({ start: Math.max(0, g.start), end: Math.min(length, g.start + g.width) }))
+    .filter((g) => g.end > g.start)
+    .sort((a, b) => a.start - b.start);
+  const merged: Interval[] = [];
+  for (const g of uncovered) {
+    const last = merged[merged.length - 1];
+    if (last && g.start <= last.end) last.end = Math.max(last.end, g.end);
+    else merged.push({ ...g });
+  }
+  // The covered intervals are the complement of the merged gaps within [0, len].
+  const covered: Interval[] = [];
+  let cursor = 0;
+  for (const g of merged) {
+    if (g.start > cursor) covered.push({ start: cursor, end: g.start });
+    cursor = Math.max(cursor, g.end);
+  }
+  if (cursor < length) covered.push({ start: cursor, end: length });
+  return covered;
+}
+
+/**
+ * Checks a bumper gap set against the rules. Returns problems (never throws):
+ * - total uncovered length across all four edges over `maxTotalGap` -> error
+ * - any continuous COVERED segment shorter than `minContinuousSegment` -> error
+ * The frame's four edges are treated independently (a gap at a corner counts on
+ * its own edge); a fully covered edge contributes one covered segment of the
+ * edge length. Pure so it is unit-testable without a GPU.
+ */
+export function validateBumperGaps(
+  frame: FrameRect,
+  gaps: ReadonlyArray<GapSegment>,
+  rules: BumperRules,
+): BlueprintProblem[] {
+  const problems: BlueprintProblem[] = [];
+  const edges: BumperEdge[] = ['north', 'east', 'south', 'west'];
+  const eps = 1e-6;
+  let totalGap = 0;
+  for (const edge of edges) {
+    const length = edgeLength(frame, edge);
+    const edgeGaps = gaps.filter((g) => g.side === edge);
+    for (const g of edgeGaps) {
+      const start = Math.max(0, g.start);
+      const end = Math.min(length, g.start + g.width);
+      if (end > start) totalGap += end - start;
+    }
+    for (const seg of coveredIntervals(length, edgeGaps)) {
+      const len = seg.end - seg.start;
+      // A covered run that spans the whole edge is fine; only an INTERIOR stub
+      // between two gaps (or a gap and a corner) that is too short is a problem.
+      if (len + eps < rules.minContinuousSegment && len < length - eps) {
+        problems.push({
+          severity: 'error',
+          message: `A bumper segment is only ${len.toFixed(2)} m, under the ${rules.minContinuousSegment.toFixed(2)} m minimum continuous length.`,
+        });
+      }
+    }
+  }
+  if (totalGap > rules.maxTotalGap + eps) {
+    problems.push({
+      severity: 'error',
+      message: `Bumper gaps total ${totalGap.toFixed(2)} m, over the ${rules.maxTotalGap.toFixed(2)} m limit.`,
+    });
+  }
+  return problems;
+}
+
+/** True if two world-meter boxes overlap on all three axes (strict, eps-guarded). */
+function boxesOverlapMeters(a: Bounds, b: Bounds): boolean {
+  const eps = 1e-6;
+  return (
+    a.min[0] < b.max[0] - eps &&
+    a.max[0] > b.min[0] + eps &&
+    a.min[1] < b.max[1] - eps &&
+    a.max[1] > b.min[1] + eps &&
+    a.min[2] < b.max[2] - eps &&
+    a.max[2] > b.min[2] + eps
+  );
+}
+
+/**
+ * The world-meter box of a world-grid placement, centered on its cell in x/y
+ * (the builder render convention) and resting its base at the cell's z level.
+ * Returns null for a contained part or an unknown part.
+ */
+export function placementWorldBox(
+  placement: Placement,
+  catalog: Map<string, PartDefinition>,
+): Bounds | null {
+  if (placement.parentIndex !== undefined) return null;
+  const part = catalog.get(placement.partId);
+  if (!part) return null;
+  const [fx, fy, fz] = partFootprint(part, placement.size);
+  const cx = placement.cell[0] * CELL_SIZE;
+  const cy = placement.cell[1] * CELL_SIZE;
+  const baseZ = placement.cell[2] * CELL_SIZE;
+  return {
+    min: [cx - fx / 2, cy - fy / 2, baseZ],
+    max: [cx + fx / 2, cy + fy / 2, baseZ + fz],
+  };
+}
+
+/**
+ * Whether a world-meter part box intersects the bumper RING (the four edge
+ * strips) at the bumper band height, EXCEPT where a gap is carved. A part that
+ * pokes through a carved gap (a through-bumper intake) is allowed; a part that
+ * overlaps a covered part of the ring is a collision. Pure so collision is
+ * unit-testable without a GPU.
+ */
+export function partOverlapsBumperRing(
+  box: Bounds,
+  frame: FrameRect,
+  gaps: ReadonlyArray<GapSegment>,
+  rules: BumperRules,
+  zBottom = 0,
+): boolean {
+  const t = rules.bumperThickness;
+  const h = rules.bumperHeight;
+  const edges: BumperEdge[] = ['north', 'east', 'south', 'west'];
+  for (const edge of edges) {
+    const strip = bumperEdgeBox(frame, edge, t, zBottom, h);
+    if (!boxesOverlapMeters(box, strip)) continue;
+    // The box hits this edge strip. It is only a real collision if it also
+    // overlaps a COVERED stretch of that edge (not just a carved gap). Project
+    // the box onto the edge's length axis and test against the covered
+    // intervals; a hit on any covered interval is a collision.
+    const length = edgeLength(frame, edge);
+    const edgeGaps = gaps.filter((g) => g.side === edge);
+    const covered = coveredIntervals(length, edgeGaps);
+    // Edge local axis: north/south run along +x from frame.minX; east/west run
+    // along +y from frame.minY.
+    const alongX = edge === 'north' || edge === 'south';
+    const boxStart = alongX ? box.min[0] - frame.minX : box.min[1] - frame.minY;
+    const boxEnd = alongX ? box.max[0] - frame.minX : box.max[1] - frame.minY;
+    const eps = 1e-6;
+    for (const seg of covered) {
+      if (boxStart < seg.end - eps && boxEnd > seg.start + eps) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Compiles a blueprint into a RobotSpec the current engine understands.
  *
@@ -663,6 +1025,12 @@ export function optimalSpinnerRadius(pieceSize: number): number {
  * DEFAULT_PIECE_DIAMETER. */
 export interface CompileOptions {
   pieceSize?: number;
+  /**
+   * Bumper backing thickness (m) added per side when the blueprint's bumper is
+   * enabled. Defaults to DEFAULT_BUMPER_RULES.bumperThickness. Pass the active
+   * pack's rule so the compiled bumper perimeter matches the season.
+   */
+  bumperThickness?: number;
 }
 
 export function compileBlueprint(
@@ -702,10 +1070,15 @@ export function compileBlueprint(
   let elevator: PartDefinition | undefined;
   // Half the bumper thickness added to the frame per side (0 when no bumpers
   // part is on the robot); the farthest a hopper's extension telescopes out.
+  // The bumper is a TOGGLE now (blueprint.bumper), so its thickness comes from
+  // the pack rule (or the default) when enabled, not from a placed part.
   let bumperThickness = 0;
   let maxHopperReach = 0;
 
   const pieceSize = options.pieceSize ?? DEFAULT_PIECE_DIAMETER;
+  if (blueprint.bumper?.enabled) {
+    bumperThickness = options.bumperThickness ?? DEFAULT_BUMPER_RULES.bumperThickness;
+  }
 
   // Only parts connected to the drivetrain count; floating parts are ignored.
   const connected = connectedPlacementIndices(blueprint, catalog);
@@ -718,13 +1091,6 @@ export function compileBlueprint(
     mass += placementMass(part, placement.size);
     totalCurrent += part.currentDraw;
 
-    // Bumpers (a structure part) wrap the whole frame, so they widen the robot
-    // by their thickness on every side. The single bumpers part on the robot
-    // sets the bumper thickness; its shape box is only a palette icon and does
-    // not expand the bounding box (skipped below).
-    if (part.id === 'bumpers') {
-      bumperThickness = Math.max(bumperThickness, part.props.thickness ?? 0);
-    }
     // An extendable hopper telescopes an extension out past its base footprint;
     // keep the farthest reach for the extension-limit check.
     if (part.hollow) {
@@ -738,10 +1104,7 @@ export function compileBlueprint(
     const sizeScale = placement.size && part.resizable ? (fx * fy * fz) / baseVol : 1;
     // Contained parts live inside their hopper, so they do not expand the robot's
     // outer bounding box; the hopper itself already contributes those bounds.
-    // The bumpers part is a derived wrapper (its icon box is not a real body),
-    // so it does not contribute bounds either; it widens the frame via the
-    // bumper perimeter instead.
-    if (placement.parentIndex === undefined && part.id !== 'bumpers') {
+    if (placement.parentIndex === undefined) {
       const [cx, cy, cz] = placement.cell;
       const originX = cx * CELL_SIZE;
       const originY = cy * CELL_SIZE;
@@ -822,6 +1185,10 @@ export function compileBlueprint(
   if (!roles.has('drivetrain')) {
     throw new BlueprintError('a robot needs at least one drivetrain part');
   }
+
+  // A toggled-on bumper adds its fixed mass (BUMPER_MASS) to the robot. It is no
+  // longer a placed part, so the mass comes from the toggle here.
+  if (blueprint.bumper?.enabled) mass += BUMPER_MASS;
 
   const length = Math.max(0.3, bounds.max[0] - bounds.min[0]);
   const width = Math.max(0.3, bounds.max[1] - bounds.min[1]);

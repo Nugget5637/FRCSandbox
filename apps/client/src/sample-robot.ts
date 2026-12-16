@@ -64,4 +64,11 @@ export const SAMPLE_BLUEPRINT = {
     },
   ],
   groups: [{ id: 'drivetrain-1', role: 'drivetrain' }],
+  // Bumpers wrap the drivebase by default (item #3). The bumper is a per-robot
+  // TOGGLE, not a placeable part. With no gaps the full ~0.33 m per-edge
+  // perimeter is covered, so it validates cleanly against both packs' bumper
+  // rules (each edge is one covered segment well over the 8 in minimum, and the
+  // total gap is 0). The belly pan sits inside the frame and the swerve modules
+  // sit at the frame corners, so nothing overlaps the bumper ring.
+  bumper: { enabled: true, gaps: [] },
 };

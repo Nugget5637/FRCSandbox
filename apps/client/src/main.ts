@@ -52,7 +52,32 @@ const pack = loadGamePack(reefscape ? reefscapeData : rebuiltData);
  * Built conditionally so `pieceSize` is never set to undefined (exactOptionalPropertyTypes).
  */
 const packPieceSize = smallestPieceDiameter(pack.pieceTypes);
-const compileOptions = packPieceSize !== undefined ? { pieceSize: packPieceSize } : {};
+const compileOptions = {
+  ...(packPieceSize !== undefined ? { pieceSize: packPieceSize } : {}),
+  ...(pack.robotRules.bumperThickness !== undefined
+    ? { bumperThickness: pack.robotRules.bumperThickness }
+    : {}),
+};
+
+/**
+ * The pack's bumper rules, passed to the builder scene and validateBlueprint so
+ * a bumpered creation is checked against this season's limits. Fields the pack
+ * omits fall back to DEFAULT_BUMPER_RULES in the validator and the scene.
+ */
+const packBumperRules = {
+  ...(pack.robotRules.bumperHeight !== undefined
+    ? { bumperHeight: pack.robotRules.bumperHeight }
+    : {}),
+  ...(pack.robotRules.bumperThickness !== undefined
+    ? { bumperThickness: pack.robotRules.bumperThickness }
+    : {}),
+  ...(pack.robotRules.maxTotalGap !== undefined
+    ? { maxTotalGap: pack.robotRules.maxTotalGap }
+    : {}),
+  ...(pack.robotRules.minContinuousSegment !== undefined
+    ? { minContinuousSegment: pack.robotRules.minContinuousSegment }
+    : {}),
+};
 
 /**
  * Compiles a blueprint into a drive-ready spec, clamped to the pack's robot
@@ -143,8 +168,25 @@ const builderUI = new BuilderUI(app, {
   onModeChange: (m) => {
     builderMode = m;
   },
+  onToggleBumper: (enabled) => {
+    builder.setBumperEnabled(enabled);
+    if (!enabled) carveGapMode = false;
+    refreshBuilder();
+  },
+  onToggleTransparentBumper: (transparent) => builder.setTransparentBumper(transparent),
+  onGapWidth: (width) => builder.setGapWidth(width),
+  onCarveGapMode: (active) => {
+    carveGapMode = active;
+  },
 });
+builder.setBumperRules(packBumperRules);
 builderUI.hide();
+
+/**
+ * True while the UI's carve-gap mode is on: a plain left-click then carves a
+ * bumper gap at the clicked perimeter section instead of placing/selecting.
+ */
+let carveGapMode = false;
 
 /** Recomputes stats, the robot-check panel, and the resize panel from the build. */
 function refreshBuilder(): void {
@@ -152,6 +194,7 @@ function refreshBuilder(): void {
   builderUI.setProblems(
     validateBlueprint(builder.toBlueprint('My robot'), builderCatalog, {
       maxExtension: pack.robotRules.maxExtension,
+      ...packBumperRules,
     }),
   );
   // Show the resize panel only when the last placed part is resizable.
@@ -291,6 +334,13 @@ view.addEventListener('pointerup', (e) => {
   // right-click anymore, per item #5).
   if (e.button !== 0) return;
   toNdc(e);
+  if (carveGapMode) {
+    // Carve-gap mode: click a perimeter section to carve a gap of the selected
+    // width. Validity (gap rules) is reported by refreshBuilder's problem panel.
+    if (builder.carveGapAtCursor(ndc)) refreshBuilder();
+    else builderUI.toast('Point at the bumper perimeter to carve a gap.');
+    return;
+  }
   if (builder.activeContainerIndex !== null) {
     // A hopper is open: clicks drop parts into its interior.
     const result = builder.tryPlaceInsideCursor(ndc);

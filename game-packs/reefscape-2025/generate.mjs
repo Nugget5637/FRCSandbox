@@ -482,6 +482,14 @@ const pack = {
     maxHeight: r(42 * IN), // R104 / Checklist: STARTING CONFIGURATION <= 3 ft 6 in tall
     maxExtension: r(18 * IN), // R105 / Checklist: <= 1 ft 6 in beyond the ROBOT PERIMETER
     maxMass: 52.16, // R103 / Checklist: <= 115 lb excluding BUMPERS and battery
+    // Bumper rules (R401-R410 BUMPER family). REEFSCAPE bumpers wrap the full
+    // ROBOT PERIMETER in a ~5 in tall zone with ~2.5 in backing; the rules allow
+    // only limited gaps, with each continuous covered segment >= 8 in. Values
+    // below are sane season defaults. See SOURCES.md.
+    bumperHeight: r(5 * IN), // BUMPER ZONE band height
+    bumperThickness: r(2.5 * IN), // BUMPER backing depth per side
+    maxTotalGap: r(8 * IN), // max total uncovered PERIMETER across all gaps
+    minContinuousSegment: r(8 * IN), // min continuous covered BUMPER segment
   },
   mechanics: [],
 };

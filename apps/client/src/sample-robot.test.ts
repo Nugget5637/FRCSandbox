@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BUMPER_MASS,
   CELL_SIZE,
   compileBlueprint,
   connectedPlacementIndices,
   loadBlueprint,
   starterCatalog,
+  validateBlueprint,
   type PartDefinition,
   type RobotBlueprint,
 } from '@frcsandbox/sim';
@@ -192,6 +194,36 @@ describe('SAMPLE_BLUEPRINT', () => {
     const bp = loadBlueprint(SAMPLE_BLUEPRINT);
     const connected = connectedPlacementIndices(bp, starterCatalog());
     expect(connected.size).toBe(bp.placements.length);
+  });
+
+  it('enables the bumper by default and validates cleanly (no gaps, no collision)', () => {
+    const bp = loadBlueprint(SAMPLE_BLUEPRINT);
+    expect(bp.bumper?.enabled).toBe(true);
+    expect(bp.bumper?.gaps).toEqual([]);
+    // With the tiny starter frame and no gaps, the bumper rules raise no error:
+    // each edge is one covered segment well over the minimum, and the swerve
+    // modules and belly pan sit inside the frame, not in the bumper ring. Checked
+    // against the default bumper rules (a pack that omits them) and a tight
+    // pack-declared set.
+    const catalog = starterCatalog();
+    const defaults = validateBlueprint(bp, catalog, { maxExtension: 1 });
+    expect(defaults.some((p) => /bumper/.test(p.message) && p.severity === 'error')).toBe(false);
+    const declared = validateBlueprint(bp, catalog, {
+      maxExtension: 1,
+      bumperHeight: 0.127,
+      bumperThickness: 0.0635,
+      maxTotalGap: 0.2032,
+      minContinuousSegment: 0.2032,
+    });
+    expect(declared.some((p) => /bumper/.test(p.message) && p.severity === 'error')).toBe(false);
+  });
+
+  it('adds the bumper mass to the compiled drivebase', () => {
+    const withBumper = compileBlueprint(loadBlueprint(SAMPLE_BLUEPRINT));
+    const noBumper = compileBlueprint(
+      loadBlueprint({ ...SAMPLE_BLUEPRINT, bumper: { enabled: false, gaps: [] } }),
+    );
+    expect(withBumper.spec.mass).toBeCloseTo(noBumper.spec.mass + BUMPER_MASS, 6);
   });
 
   it('compiles to a pure drivebase: drivetrain only, no transport or shooter', () => {

@@ -408,6 +408,14 @@ const pack = {
     maxHeight: r(30 * IN), // Inspection Checklist: starting height <= 30 in
     maxExtension: r(12 * IN), // Max reach past the ROBOT (bumper) PERIMETER. UNVERIFIED: see SOURCES.md
     maxMass: 52.16, // Inspection Checklist: <= 115 lb excluding BUMPERS and battery
+    // Bumper rules (R4xx BUMPER family). Backing ~2.5 in, bumper zone ~5 in tall.
+    // Bumpers must cover the full PERIMETER except small gaps for through-bumper
+    // mechanisms; each covered run stays >= 8 in and the total uncovered length
+    // is capped. Values below are sane season defaults. UNVERIFIED: see SOURCES.md.
+    bumperHeight: r(5 * IN), // BUMPER ZONE band height
+    bumperThickness: r(2.5 * IN), // BUMPER backing depth per side
+    maxTotalGap: r(8 * IN), // max total uncovered PERIMETER across all gaps
+    minContinuousSegment: r(8 * IN), // min continuous covered BUMPER segment
   },
   mechanics: ['rebuilt-hub-shifts'],
 };

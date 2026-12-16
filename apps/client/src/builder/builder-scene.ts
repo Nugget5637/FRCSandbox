@@ -1,10 +1,21 @@
 import * as THREE from 'three';
 import {
   CELL_SIZE,
+  DEFAULT_BUMPER_RULES,
   HOPPER_WALL_FRACTION,
+  bumperEdgeBox,
   canContain,
+  coveredIntervals,
+  edgeLength,
+  frameRect,
   isIllegalInteriorChild,
+  partOverlapsBumperRing,
+  placementWorldBox,
   starterCatalog,
+  type BumperEdge,
+  type BumperRules,
+  type FrameRect,
+  type GapSegment,
   type PartDefinition,
   type RobotBlueprint,
 } from '@frcsandbox/sim';
@@ -391,6 +402,22 @@ export class BuilderScene {
   private resizeSessionTimer: ReturnType<typeof setTimeout> | undefined;
   /** Debounce before an idle resize session auto-closes. Injectable for tests. */
   resizeSessionMs = 2500;
+
+  /**
+   * Bumper state (item #3): a per-robot TOGGLE plus carved perimeter gaps, not a
+   * placeable part. When enabled, a ring of bumper boxes is drawn around the
+   * frame perimeter at the bumper band height, with each carved gap omitted.
+   * `transparentBumper` renders that ring translucent so parts behind it stay
+   * visible. The ring mesh is rebuilt from scratch on every change.
+   */
+  private bumperEnabled = false;
+  private bumperGaps: GapSegment[] = [];
+  private transparentBumper = false;
+  /** The selected gap width (m) the next carve-gap click uses. */
+  private gapWidth = 0.1524; // 6 in default section width
+  private bumperRing: THREE.Group | null = null;
+  /** Active bumper rules used for the ring geometry and collision checks. */
+  private bumperRules: BumperRules = { ...DEFAULT_BUMPER_RULES };
 
   constructor(aspect: number) {
     this.scene.background = new THREE.Color(0x0b0d12);
@@ -882,6 +909,10 @@ export class BuilderScene {
         return `Limit of ${part.maxCount} ${part.name} reached.`;
       }
     }
+    // A part may not share space with the bumper ring (outside a carved gap).
+    if (this.overlapsBumper(part, cell)) {
+      return `${part.name} would overlap the bumper. Carve a gap or move it inside the frame.`;
+    }
     return null;
   }
 
@@ -923,6 +954,8 @@ export class BuilderScene {
     const view: PlacedPartView = { partId: part.id, cell, orientation: 0, mesh };
     if (group) view.group = group;
     this.placed.push(view);
+    // A new part can grow the frame, so the bumper ring may need to re-wrap it.
+    if (this.bumperEnabled) this.rebuildBumperRing();
   }
 
   // --- Interior placement (parts inside a hollow hopper) ---
@@ -1820,6 +1853,9 @@ export class BuilderScene {
     this.placed.length = 0;
     this.selectedPlacedIndex = null;
     this.selectedPlacedExtra = [];
+    this.bumperEnabled = false;
+    this.bumperGaps = [];
+    this.rebuildBumperRing();
   }
 
   /** Replaces the current build with the parts from a blueprint. */
@@ -1871,6 +1907,13 @@ export class BuilderScene {
       }
       this.placed.push(view);
     });
+    // Restore the bumper toggle + gaps, then rebuild the ring from the loaded
+    // frame. Emitted conditionally in toBlueprint, so an absent field means off.
+    if (blueprint.bumper) {
+      this.bumperEnabled = blueprint.bumper.enabled;
+      this.bumperGaps = blueprint.bumper.gaps.map((g) => ({ ...g }));
+    }
+    this.rebuildBumperRing();
   }
 
   /**
@@ -1896,7 +1939,7 @@ export class BuilderScene {
   toBlueprint(name: string): RobotBlueprint {
     const groups = new Map<string, string>();
     for (const p of this.placed) if (p.group) groups.set(p.group, this.roleForGroup(p.group));
-    return {
+    const bp: RobotBlueprint = {
       formatVersion: 1,
       name,
       placements: this.placed.map((p) => ({
@@ -1909,6 +1952,210 @@ export class BuilderScene {
       })),
       groups: [...groups].map(([id, role]) => ({ id, role }) as RobotBlueprint['groups'][number]),
     };
+    // Emit bumper state only when the toggle has been touched (enabled or with
+    // gaps), so a bumperless robot round-trips with no bumper field at all.
+    if (this.bumperEnabled || this.bumperGaps.length > 0) {
+      bp.bumper = { enabled: this.bumperEnabled, gaps: this.bumperGaps.map((g) => ({ ...g })) };
+    }
+    return bp;
+  }
+
+  // --- Bumper toggle + gap editor (item #3) ---
+
+  /** True if the bumper toggle is on. */
+  get isBumperEnabled(): boolean {
+    return this.bumperEnabled;
+  }
+
+  /** The carved bumper gaps (a copy; mutating it does not change scene state). */
+  get bumperGapList(): GapSegment[] {
+    return this.bumperGaps.map((g) => ({ ...g }));
+  }
+
+  /** True if the bumper ring is rendered translucent ("view transparent bumper"). */
+  get isBumperTransparent(): boolean {
+    return this.transparentBumper;
+  }
+
+  /** The currently selected gap width (m) the next carve-gap click uses. */
+  get selectedGapWidth(): number {
+    return this.gapWidth;
+  }
+
+  /** Replaces the pack-declared bumper rules used for the ring and collisions. */
+  setBumperRules(rules: Partial<BumperRules>): void {
+    this.bumperRules = { ...DEFAULT_BUMPER_RULES, ...this.bumperRules, ...rules };
+    this.rebuildBumperRing();
+  }
+
+  /** Turns the bumper on or off and rebuilds its ring. Snapshots history. */
+  setBumperEnabled(enabled: boolean): void {
+    if (this.bumperEnabled === enabled) return;
+    this.pushHistory();
+    this.bumperEnabled = enabled;
+    this.rebuildBumperRing();
+  }
+
+  /** Toggles the translucent bumper view; no history (a view-only preference). */
+  setTransparentBumper(transparent: boolean): void {
+    this.transparentBumper = transparent;
+    this.rebuildBumperRing();
+  }
+
+  /** Sets the gap width (m) used by the next carve-gap click. Clamped positive. */
+  setGapWidth(width: number): void {
+    this.gapWidth = Math.max(CELL_SIZE, width);
+  }
+
+  /**
+   * Carves a gap of the selected width at the perimeter section the cursor is
+   * over. Resolves which frame edge and offset the cursor points at, snaps both
+   * to the grid, and appends a gap. Returns false when the bumper is off, there
+   * is no frame yet, or the cursor is not over the perimeter. Snapshots history.
+   */
+  carveGapAtCursor(ndc: THREE.Vector2): boolean {
+    if (!this.bumperEnabled) return false;
+    const section = this.perimeterSectionUnderCursor(ndc);
+    if (!section) return false;
+    this.pushHistory();
+    this.bumperGaps.push({ side: section.side, start: section.start, width: this.gapWidth });
+    this.rebuildBumperRing();
+    return true;
+  }
+
+  /** Removes all carved gaps. Snapshots history. */
+  clearBumperGaps(): void {
+    if (this.bumperGaps.length === 0) return;
+    this.pushHistory();
+    this.bumperGaps = [];
+    this.rebuildBumperRing();
+  }
+
+  /**
+   * The frame edge and snapped offset (m) of the perimeter section the cursor is
+   * over, or null when the ray misses the perimeter band. Projects the cursor
+   * ray onto the bumper band plane (z at the band center) and picks the nearest
+   * frame edge, then snaps the offset-from-corner to the grid minus half the
+   * gap width so the carved gap is centered on the clicked section.
+   */
+  perimeterSectionUnderCursor(ndc: THREE.Vector2): { side: BumperEdge; start: number } | null {
+    const frame = this.frameRectForBumper();
+    if (!frame) return null;
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const bandZ = this.bumperRules.bumperHeight / 2;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -bandZ);
+    const point = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(plane, point)) return null;
+    // Distance from the point to each edge line; nearest edge wins.
+    const dists: Array<{ side: BumperEdge; d: number }> = [
+      { side: 'north', d: Math.abs(point.y - frame.maxY) },
+      { side: 'south', d: Math.abs(point.y - frame.minY) },
+      { side: 'east', d: Math.abs(point.x - frame.maxX) },
+      { side: 'west', d: Math.abs(point.x - frame.minX) },
+    ];
+    let best = dists[0]!;
+    for (const d of dists) if (d.d < best.d) best = d;
+    const length = edgeLength(frame, best.side);
+    const along =
+      best.side === 'north' || best.side === 'south' ? point.x - frame.minX : point.y - frame.minY;
+    // Snap the gap center to the grid, then back out the start so the gap of
+    // gapWidth is centered on the clicked cell, clamped within the edge.
+    const centerCell = Math.round(along / CELL_SIZE) * CELL_SIZE;
+    let start = centerCell - this.gapWidth / 2;
+    start = Math.max(0, Math.min(length - this.gapWidth, start));
+    return { side: best.side, start };
+  }
+
+  /** The frame rectangle used for the bumper ring, or null with no parts yet. */
+  private frameRectForBumper(): FrameRect | null {
+    if (this.placed.length === 0) return null;
+    return frameRect(this.toBlueprint('bumper'), this.catalog);
+  }
+
+  /**
+   * Whether placing `part` at `cell` (world meters box) would collide with the
+   * bumper ring outside a gap. Used by the placement guard so a part cannot
+   * share space with the bumper. Returns false when the bumper is off.
+   */
+  private overlapsBumper(
+    part: PartDefinition,
+    cell: [number, number, number],
+    size?: [number, number, number],
+  ): boolean {
+    if (!this.bumperEnabled) return false;
+    const frame = this.frameRectForBumper();
+    if (!frame) return false;
+    const [fx, fy, fz] = partFootprint(part, size);
+    const cx = cell[0] * CELL_SIZE;
+    const cy = cell[1] * CELL_SIZE;
+    const baseZ = cell[2] * CELL_SIZE;
+    const box = {
+      min: [cx - fx / 2, cy - fy / 2, baseZ] as [number, number, number],
+      max: [cx + fx / 2, cy + fy / 2, baseZ + fz] as [number, number, number],
+    };
+    return partOverlapsBumperRing(box, frame, this.bumperGaps, this.bumperRules);
+  }
+
+  /**
+   * Rebuilds the bumper ring mesh from the current frame, gaps, and rules. The
+   * ring is four edge strips; each strip is split into covered sub-boxes with the
+   * carved gaps omitted. Removed and skipped entirely when the bumper is off or
+   * there is no frame. Translucent when transparentBumper is on.
+   */
+  private rebuildBumperRing(): void {
+    if (this.bumperRing) {
+      this.scene.remove(this.bumperRing);
+      this.bumperRing = null;
+    }
+    if (!this.bumperEnabled) return;
+    const frame = this.frameRectForBumper();
+    if (!frame) return;
+    const t = this.bumperRules.bumperThickness;
+    const h = this.bumperRules.bumperHeight;
+    const material = new THREE.MeshLambertMaterial({
+      color: 0xb91c1c,
+      ...(this.transparentBumper ? { transparent: true, opacity: 0.35 } : {}),
+    });
+    const group = new THREE.Group();
+    const edges: BumperEdge[] = ['north', 'east', 'south', 'west'];
+    for (const edge of edges) {
+      const strip = bumperEdgeBox(frame, edge, t, 0, h);
+      const length = edgeLength(frame, edge);
+      const gaps = this.bumperGaps.filter((g) => g.side === edge);
+      const alongX = edge === 'north' || edge === 'south';
+      for (const seg of coveredIntervals(length, gaps)) {
+        const segLen = seg.end - seg.start;
+        if (segLen <= 0) continue;
+        // Build a box covering [seg.start, seg.end] along the edge axis, keeping
+        // the strip's extent on the other axes.
+        const origin = alongX ? frame.minX : frame.minY;
+        let box: { min: [number, number, number]; max: [number, number, number] };
+        if (alongX) {
+          box = {
+            min: [origin + seg.start, strip.min[1], strip.min[2]],
+            max: [origin + seg.end, strip.max[1], strip.max[2]],
+          };
+        } else {
+          box = {
+            min: [strip.min[0], origin + seg.start, strip.min[2]],
+            max: [strip.max[0], origin + seg.end, strip.max[2]],
+          };
+        }
+        const sx = box.max[0] - box.min[0];
+        const sy = box.max[1] - box.min[1];
+        const sz = box.max[2] - box.min[2];
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), material);
+        mesh.position.set(
+          (box.min[0] + box.max[0]) / 2,
+          (box.min[1] + box.max[1]) / 2,
+          (box.min[2] + box.max[2]) / 2,
+        );
+        group.add(mesh);
+      }
+    }
+    this.bumperRing = group;
+    this.scene.add(group);
   }
 
   private roleForGroup(group: string): string {

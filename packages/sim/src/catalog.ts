@@ -222,29 +222,11 @@ export const STARTER_CATALOG: PartDefinition[] = [
     hollow: true,
     resizable: true,
   },
-  // --- Bumpers ---
-  {
-    id: 'bumpers',
-    name: 'Bumpers',
-    role: 'structure',
-    // Bumpers are AUTO-DERIVED around the frame perimeter, not free-placed. In
-    // FRC a robot's bumpers wrap the full frame perimeter at a fixed height, so
-    // their position is a function of the chassis footprint rather than a
-    // separate thing the player positions. Modeling them as a single placeable
-    // part keeps the catalog simple: placing ONE bumpers part on the robot means
-    // "this robot is bumpered", and the engine derives the BUMPER PERIMETER from
-    // the compiled frame (frame perimeter plus bumper thickness on every side)
-    // instead of from where the part sits. `thickness` (m) is the bumper depth
-    // added to each side; the shape box is only a palette icon. The part adds
-    // mass like any other. See compileBlueprint for the bumper-perimeter math.
-    shape: { kind: 'box', size: [0.1, 0.1, 0.12] },
-    mass: 6.0,
-    currentDraw: 0,
-    props: { thickness: 0.0635 },
-    hollow: false,
-    maxCount: 1,
-    resizable: false,
-  },
+  // NOTE: Bumpers are NO LONGER a placeable part. They are a per-robot TOGGLE
+  // with an optional gap editor (RobotBlueprint.bumper), derived around the
+  // frame perimeter from pack-declared bumper rules. See blueprint.ts
+  // (BUMPER_MASS, compileBlueprint, validateBlueprint) and pack.ts
+  // (DEFAULT_BUMPER_RULES).
   {
     id: 'indexer',
     name: 'Indexer',

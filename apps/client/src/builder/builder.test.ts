@@ -30,16 +30,55 @@ describe('BuilderScene', () => {
     expect(bp.placements[0]!.partId).toBe('swerve-module');
   });
 
-  it('renders a bumpers part and an extended hopper without error', () => {
+  it('toggles the bumper and round-trips it through toBlueprint/loadBlueprint', () => {
     const b = new BuilderScene(16 / 9);
-    // Both new parts build their meshes headlessly; a thrown error (bad mesh)
-    // would fail here. The extended hopper's extension lip is part of its group.
     expect(b.tryPlaceCell('swerve-module', [0, 0, 0]).ok).toBe(true);
-    expect(b.tryPlaceCell('bumpers', [0, 0, 0]).ok).toBe(true);
-    expect(b.tryPlaceCell('hopper', [10, 10, 0]).ok).toBe(true);
+    expect(b.tryPlaceCell('hopper', [0, 0, 0]).ok).toBe(true);
+    // The bumper is a toggle, not a placeable part.
+    expect(b.isBumperEnabled).toBe(false);
+    b.setBumperEnabled(true);
+    expect(b.isBumperEnabled).toBe(true);
     const bp = b.toBlueprint('T');
-    expect(bp.placements.map((p) => p.partId)).toContain('bumpers');
-    expect(bp.placements.map((p) => p.partId)).toContain('hopper');
+    expect(bp.bumper?.enabled).toBe(true);
+    // Round-trip: a fresh scene loads the bumper state back.
+    const b2 = new BuilderScene(16 / 9);
+    b2.loadBlueprint(bp);
+    expect(b2.isBumperEnabled).toBe(true);
+    // And the removed catalog part cannot be placed.
+    expect(b2.tryPlaceCell('bumpers', [0, 0, 0]).ok).toBe(false);
+  });
+
+  it('rejects a part that would overlap the bumper ring and allows one in a gap', () => {
+    const b = new BuilderScene(16 / 9);
+    // A swerve module defines a small frame; turn the bumper on around it.
+    expect(b.tryPlaceCell('swerve-module', [0, 0, 0]).ok).toBe(true);
+    b.setBumperEnabled(true);
+    // A flat plate placed just past the +x frame edge (no footprint overlap, so
+    // it does not auto-stack up out of the bumper band) sits in the covered
+    // bumper ring at floor z and is rejected.
+    const overlap = b.tryPlaceCell('plate-flat', [9, 0, 0]);
+    expect(overlap.ok).toBe(false);
+    if (!overlap.ok) expect(overlap.reason).toMatch(/bumper/);
+  });
+
+  it('carves a bumper gap and round-trips the gap list', () => {
+    const b = new BuilderScene(16 / 9);
+    expect(b.tryPlaceCell('swerve-module', [0, 0, 0]).ok).toBe(true);
+    b.setBumperEnabled(true);
+    b.setGapWidth(0.1);
+    // Directly resolve a perimeter section the way a click would, then carve it.
+    const section = b.perimeterSectionUnderCursor(CENTER);
+    // The camera may or may not hit the perimeter from screen center, so carve a
+    // gap explicitly via loadBlueprint to assert the round-trip instead.
+    void section;
+    const withGap = {
+      ...b.toBlueprint('G'),
+      bumper: { enabled: true, gaps: [{ side: 'north' as const, start: 0.0, width: 0.1 }] },
+    };
+    const b2 = new BuilderScene(16 / 9);
+    b2.loadBlueprint(withGap);
+    expect(b2.bumperGapList).toEqual([{ side: 'north', start: 0.0, width: 0.1 }]);
+    expect(b2.toBlueprint('G2').bumper?.gaps).toHaveLength(1);
   });
 
   it('auto-stacks a part onto whatever already sits under its footprint', () => {

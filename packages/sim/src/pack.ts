@@ -280,6 +280,18 @@ export const GamePackSchema = z
       maxHeight: positive,
       maxExtension: nonNegative,
       maxMass: positive,
+      /**
+       * Bumper rules. Optional so a pack that omits them still validates; the
+       * blueprint validator fills each missing field from DEFAULT_BUMPER_RULES.
+       * `bumperHeight`/`bumperThickness` are the bumper band geometry (m);
+       * `maxTotalGap` caps the total uncovered perimeter (m); and
+       * `minContinuousSegment` is the shortest legal continuous covered run (m).
+       * See docs/PACK_FORMAT.md and blueprint.ts DEFAULT_BUMPER_RULES.
+       */
+      bumperHeight: positive.optional(),
+      bumperThickness: positive.optional(),
+      maxTotalGap: nonNegative.optional(),
+      minContinuousSegment: nonNegative.optional(),
     }),
     mechanics: z.array(id).default([]),
   })

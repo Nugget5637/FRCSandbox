@@ -4627,7 +4627,11 @@
     "maxFramePerimeter": 3.048,
     "maxHeight": 1.0668,
     "maxExtension": 0.4572,
-    "maxMass": 52.16
+    "maxMass": 52.16,
+    "bumperHeight": 0.127,
+    "bumperThickness": 0.0635,
+    "maxTotalGap": 0.2032,
+    "minContinuousSegment": 0.2032
   },
   "mechanics": []
 }
