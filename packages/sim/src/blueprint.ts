@@ -782,9 +782,10 @@ export interface FrameRect {
 /**
  * The frame footprint rectangle (world meters, x/y) of a blueprint: the
  * bounding box of every world-grid (non-contained) part's footprint, centered
- * on each part's cell the way the builder renders it (min = cell - floor(cells
- * / 2)). This is the rectangle the bumper wraps. Returns null when no world-grid
- * part is present. Pure and GPU-free so the bumper geometry is unit-testable.
+ * on each part's cell in continuous meters the way the builder renders it
+ * (center = cell * CELL_SIZE, extents = footprint / 2, so min = center - fx/2).
+ * This is the rectangle the bumper wraps. Returns null when no world-grid part
+ * is present. Pure and GPU-free so the bumper geometry is unit-testable.
  */
 export function frameRect(
   blueprint: RobotBlueprint,
